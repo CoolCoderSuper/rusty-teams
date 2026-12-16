@@ -1,0 +1,34 @@
+name: Sync upstream
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'CoolCoderSuper/rusty-teams' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fast-forward the upstream mirror
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source_sha=$(gh api repos/danieldaeschle/rusty-teams/git/ref/heads/main --jq .object.sha)
+          mirror="repos/$GITHUB_REPOSITORY/git/refs/heads/upstream"
+          current_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/upstream" --jq .object.sha)
+          if [[ "$current_sha" == "$source_sha" ]]; then
+            echo "Already up to date at $source_sha"
+            exit 0
+          fi
+          # Refuse to overwrite independent commits if either branch diverges.
+          gh api --method PATCH "$mirror" -f sha="$source_sha" -F force=false --jq .object.sha
