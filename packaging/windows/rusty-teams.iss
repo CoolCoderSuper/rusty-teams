@@ -25,9 +25,10 @@ RestartApplications=no
 
 [Files]
 Source: "..\..\target\release\teams.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\crates\app\assets\icon\teams-fast.ico"; DestDir: "{app}"; DestName: "rusty-teams-orange.ico"; Flags: ignoreversion
 
 [Icons]
-Name: "{userprograms}\Rusty Teams"; Filename: "{app}\teams.exe"
+Name: "{userprograms}\Rusty Teams"; Filename: "{app}\teams.exe"; IconFilename: "{app}\rusty-teams-orange.ico"
 
 [Run]
 Filename: "{app}\teams.exe"; Description: "Launch Rusty Teams"; Flags: nowait postinstall skipifsilent
