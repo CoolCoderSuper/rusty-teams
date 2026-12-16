@@ -475,11 +475,24 @@ pub fn emoji_urls(blocks: &[Block]) -> Vec<String> {
 }
 
 pub fn layout_blocks(spans: &[Span]) -> Vec<Block> {
-    layout_blocks_with(spans, true, true, TextContext::Message)
+    layout_blocks_with(spans, Images::TopLevel, true, TextContext::Message)
+}
+
+/// Chat messages can draw pictures inside list items. Text previews and cards
+/// still need the inline placeholder there.
+pub fn layout_message_blocks(spans: &[Span]) -> Vec<Block> {
+    layout_blocks_with(spans, Images::Message, true, TextContext::Message)
 }
 
 pub fn layout_card_blocks(spans: &[Span]) -> Vec<Block> {
-    layout_blocks_with(spans, true, false, TextContext::Card)
+    layout_blocks_with(spans, Images::TopLevel, false, TextContext::Card)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Images {
+    Inline,
+    TopLevel,
+    Message,
 }
 
 #[derive(Clone, Copy)]
@@ -490,7 +503,7 @@ enum TextContext {
 
 fn layout_blocks_with(
     spans: &[Span],
-    split_images: bool,
+    images: Images,
     frame_code: bool,
     context: TextContext,
 ) -> Vec<Block> {
@@ -510,7 +523,7 @@ fn layout_blocks_with(
                 children,
             } => {
                 flush(&mut current, &mut blocks, frame_code);
-                let mut inner = layout_blocks_with(children, false, frame_code, context);
+                let mut inner = layout_blocks_with(children, Images::Inline, frame_code, context);
                 unlink(&mut inner);
                 if !inner.is_empty() {
                     blocks.push(Block::Reply {
@@ -521,14 +534,14 @@ fn layout_blocks_with(
             }
             Span::BlockQuote(children) => {
                 flush(&mut current, &mut blocks, frame_code);
-                let inner = layout_blocks_with(children, false, frame_code, context);
+                let inner = layout_blocks_with(children, Images::Inline, frame_code, context);
                 if !inner.is_empty() {
                     blocks.push(Block::Quote(inner));
                 }
             }
             Span::Indent { level, children } => {
                 flush(&mut current, &mut blocks, frame_code);
-                let inner = layout_blocks_with(children, split_images, frame_code, context);
+                let inner = layout_blocks_with(children, images, frame_code, context);
                 if !inner.is_empty() {
                     blocks.push(Block::Indent {
                         level: *level,
@@ -542,12 +555,17 @@ fn layout_blocks_with(
                 items,
             } => {
                 flush(&mut current, &mut blocks, frame_code);
+                let item_images = if images == Images::Message {
+                    Images::Message
+                } else {
+                    Images::Inline
+                };
                 let items: Vec<Vec<Block>> = items
                     .iter()
                     // The bullet shares the item's line, so code alone in an item is
                     // not "alone on its line": it stays an inline chip instead of
                     // becoming a framed code line.
-                    .map(|item| layout_blocks_with(item, false, false, context))
+                    .map(|item| layout_blocks_with(item, item_images, false, context))
                     .filter(|item| !item.is_empty())
                     .collect();
                 if !items.is_empty() {
@@ -599,7 +617,7 @@ fn layout_blocks_with(
                 flush(&mut current, &mut blocks, frame_code);
                 blocks.push(Block::Rule);
             }
-            Span::Image { hosted_content_url } if split_images => {
+            Span::Image { hosted_content_url } if images != Images::Inline => {
                 flush(&mut current, &mut blocks, frame_code);
                 blocks.push(Block::Image {
                     url: hosted_content_url.clone(),
@@ -1448,7 +1466,37 @@ mod tests {
     }
 
     #[test]
-    fn image_inside_a_list_keeps_the_placeholder() {
+    fn a_message_keeps_the_picture_in_its_list_item() {
+        let spans = [Span::List {
+            ordered: true,
+            start: 3,
+            items: vec![
+                vec![text("before"), image("u"), text("after")],
+                vec![image("v")],
+            ],
+        }];
+        let blocks = strip_image_placeholders(layout_message_blocks(&spans));
+        assert_eq!(
+            blocks,
+            vec![Block::List {
+                ordered: true,
+                start: 3,
+                items: vec![
+                    vec![
+                        Block::Paragraph(Inline::plain("before")),
+                        Block::Image { url: "u".into() },
+                        Block::Paragraph(Inline::plain("after"))
+                    ],
+                    vec![Block::Image { url: "v".into() }],
+                ],
+            }]
+        );
+        let quoted = layout_message_blocks(&[Span::BlockQuote(spans.to_vec())]);
+        assert_eq!(quoted, vec![Block::Quote(layout_blocks(&spans))]);
+    }
+
+    #[test]
+    fn image_inside_a_list_keeps_the_placeholder_in_text_previews() {
         let blocks = layout_blocks(&[Span::List {
             ordered: false,
             start: 1,
