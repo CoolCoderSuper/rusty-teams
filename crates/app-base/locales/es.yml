@@ -278,8 +278,10 @@ rail:
   bot_chat_unavailable: "No se encontró un chat existente con esta aplicación."
   activity: Actividad
   chat: Chat
+  chat_short: Chat
   teams: Teams
   calendar: Calendario
+  calendar_short: Calendario
   calls: Llamadas
   agents: Agentes
   shortcut_activity: Abrir Actividad
@@ -716,6 +718,7 @@ auth:
     sign_in_page: "Página de inicio de sesión: %{host}"
 shell:
   settings_and_more: Configuración y más
+  show_apps: Mostrar aplicaciones
 status_menu:
   guest_org: "%{name} (Invitado)"
   view_account: Ver cuenta

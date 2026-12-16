@@ -205,7 +205,9 @@ pub(super) async fn prepare(
     // An explicitly enabled local preview can warm up while the relay
     // grant, DNS and audio devices are prepared. Sending still waits for
     // negotiated media. Cancelling setup drops the local capture.
-    let factory = devices::shared_factory();
+    let factory = control
+        .until_hangup(devices::shared_factory_async())
+        .await?;
     let mut local_video = LocalVideo::new(
         &factory,
         options.video,

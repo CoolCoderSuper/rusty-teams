@@ -291,8 +291,10 @@ rail:
   bot_chat_unavailable: "Não foi possível encontrar uma conversa existente com este aplicativo."
   activity: Atividade
   chat: Chat
+  chat_short: Chat
   teams: Equipes
   calendar: Calendário
+  calendar_short: Calendário
   calls: Chamadas
   agents: Agentes
   shortcut_activity: Abrir Atividade
@@ -741,6 +743,7 @@ auth:
     checking: Verificando…
 shell:
   settings_and_more: Configurações e mais
+  show_apps: Mostrar aplicativos
 status_menu:
   guest_org: "%{name} (Convidado)"
   view_account: Ver conta

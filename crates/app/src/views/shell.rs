@@ -1,6 +1,7 @@
 #[cfg(windows)]
 pub(super) mod app_pane;
 pub(crate) mod chat_list_resize;
+pub(crate) mod rail_flyout;
 mod team_keys;
 
 use crate::i18n::{tr, tr_with};
@@ -46,9 +47,7 @@ use super::title_bar::{mode_label, render_title_bar, update_button};
 use super::window_zoom::{WindowZoom, change_zoom};
 use crate::activity::ActivityCenter;
 use crate::agents::{AgentRunsEvent, StartDialog, StartDialogEvent, StartRequest};
-use crate::app_state::{
-    AppEvent, AppState, QuickView, Selection, selection_for, selection_for_or_store,
-};
+use crate::app_state::{AppEvent, AppState, QuickView, Selection, selection_for_or_store};
 use crate::call::{CallMedia, CallWindows, ZoomStep};
 use crate::chat_filter::ChatFilterPill;
 use crate::notice::NoticeAction;
@@ -61,7 +60,7 @@ use crate::theme;
 use crate::updater::{self, IdleInputs, UpdateStatus};
 use crate::user_activity::{self, UserInput};
 use crate::window_corners::WindowCorners as _;
-use app_ui_kit::layout::ISLAND_GAP;
+use app_ui_kit::layout::{ISLAND_GAP, rail_collapsed, rail_space};
 use app_ui_kit::render::hooks::RenderHooks;
 use gpui_kit::prelude::FluentBuilder as _;
 
@@ -301,6 +300,8 @@ impl Global for LastViewWaits {}
 pub struct AppShell {
     state: Entity<AppState>,
     rail: Entity<RailView>,
+    /// The rail opened from the menu button while a narrow window has folded it away.
+    rail_flyout: bool,
     sidebar: Entity<SidebarView>,
     calendar: Entity<CalendarView>,
     quick_pane: Entity<QuickViewPane>,
@@ -540,6 +541,7 @@ impl AppShell {
                     crate::inline_video::leave_conversation(window, cx);
                     #[cfg(windows)]
                     app_pane::dismiss(cx);
+                    this.close_rail_flyout(cx);
                     this.save_view_soon(cx);
                     this.restored_tab_unseen = false;
                     if this.sidebar.read(cx).tab() == SidebarTab::Calendar {
@@ -628,6 +630,7 @@ impl AppShell {
         let escape_observation = cx.observe_keystrokes(|this, event, _, cx| {
             this.user_input.touch();
             if event.keystroke.key == "escape" && event.action.is_none() {
+                this.close_rail_flyout(cx);
                 this.state
                     .update(cx, |state, cx| state.escape_call_fullscreen(cx));
             }
@@ -662,6 +665,7 @@ impl AppShell {
         let mut shell = AppShell {
             state,
             rail,
+            rail_flyout: false,
             sidebar,
             calendar,
             quick_pane,
@@ -1088,7 +1092,6 @@ impl AppShell {
     ) -> bool {
         let state = self.state.read(cx);
         let selection = selection_for_or_store(&state.sidebar, &state.store, conversation_id);
-        drop(state);
         let Some(selection) = selection else {
             return false;
         };
@@ -1380,12 +1383,16 @@ impl AppShell {
                 this.restore_focus(window, cx);
                 if let ForwardDialogEvent::Sent { target, title } = event {
                     let target = target.clone();
-                    let open = NoticeAction::new("Open", move |state, cx| {
+                    let open = NoticeAction::new(&tr("common.open"), move |state, cx| {
                         state.select(target.clone(), cx)
                     });
                     this.state.update(cx, |state, cx| {
                         state.cancel_forward_selection(cx);
-                        state.raise_notice(format!("Forwarded to {title}"), Some(open), cx)
+                        state.raise_notice(
+                            tr_with("forward.sent_to", &[("title", title)]),
+                            Some(open),
+                            cx,
+                        )
                     });
                 }
                 cx.notify();
@@ -1476,6 +1483,8 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) -> Div {
         let window_width = f32::from(window.viewport_size().width);
+        let collapsed = rail_collapsed(window_width);
+        let rail = rail_space(window_width);
         let list_width = self
             .list_drag
             .map_or(self.state.read(cx).chat_list_width, |drag| drag.width)
@@ -1492,19 +1501,24 @@ impl AppShell {
             .when(show_sidebar, |islands| islands.gap(px(ISLAND_GAP)))
             .pr(px(ISLAND_GAP))
             .pb(px(ISLAND_GAP))
-            .child(h_flex().h_full().flex_none().child(self.rail.clone()).when(
-                show_sidebar,
-                |group| {
-                    group.child(
-                        self.sidebar.clone().cached(
-                            StyleRefinement::default()
-                                .w(px(list_width))
-                                .h_full()
-                                .flex_none(),
-                        ),
-                    )
-                },
-            ))
+            // A folded rail leaves only the outer gap on the left, as on the right.
+            .when(collapsed, |islands| islands.pl(px(ISLAND_GAP)))
+            .child(
+                h_flex()
+                    .h_full()
+                    .flex_none()
+                    .when(!collapsed, |group| group.child(self.rail.clone()))
+                    .when(show_sidebar, |group| {
+                        group.child(
+                            self.sidebar.clone().cached(
+                                StyleRefinement::default()
+                                    .w(px(list_width))
+                                    .h_full()
+                                    .flex_none(),
+                            ),
+                        )
+                    }),
+            )
             .child(match () {
                 #[cfg(windows)]
                 _ if app.is_some() => app.unwrap(),
@@ -1531,7 +1545,7 @@ impl AppShell {
                 _ => hosted_conversation(self.conversation.clone(), cx).into_any_element(),
             });
         if show_sidebar {
-            self.resizable_list(islands, list_width, cx)
+            self.resizable_list(islands, rail, list_width, cx)
         } else {
             // The list went away during a drag, so no release will reach the handle.
             if self.list_drag.is_some() {
@@ -1558,7 +1572,10 @@ impl Render for AppShell {
         elevation::set_app_modal_layers(window, open_dialogs, cx);
         #[cfg(windows)]
         app_pane::set_obscured(
-            open_dialogs > 0 || self.switcher.is_some() || self.lightbox.is_some(),
+            open_dialogs > 0
+                || self.switcher.is_some()
+                || self.lightbox.is_some()
+                || self.rail_flyout,
             cx,
         );
         if open_dialogs > 0 {
@@ -1584,6 +1601,11 @@ impl Render for AppShell {
                 });
             });
         }
+        let window_width = f32::from(window.viewport_size().width);
+        let rail_folded = rail_collapsed(window_width);
+        if !rail_folded {
+            self.rail_flyout = false;
+        }
         let notice = self.state.read(cx).notice.clone();
         self.toasts.sync(&self.state, notice.as_ref(), window, cx);
         let update_failure = match &self.update {
@@ -1600,6 +1622,7 @@ impl Render for AppShell {
         let calls_open = calls_tab;
         let show_sidebar = !calendar_open && !calls_open;
         self.sync_shown(calendar_open, calls_open, cx);
+        let show_apps = rail_folded.then(|| self.show_apps_button(cx));
         let state = self.state.read(cx);
         let quick_view_open = chats_tab && state.quick_view.is_some();
         let manage_team_open = !calendar_tab && !calls_tab && state.manage_team.is_some();
@@ -1609,6 +1632,7 @@ impl Render for AppShell {
             open_dialogs > 0
                 || self.switcher.is_some()
                 || self.lightbox.is_some()
+                || self.rail_flyout
                 || app_pane::overlay(cx).0
                 || calendar_open
                 || calls_open
@@ -1623,6 +1647,7 @@ impl Render for AppShell {
             .map(|banner| {
                 render_connection_banner(
                     banner,
+                    rail_space(window_width),
                     cx.listener(|this, _, _, cx| {
                         this.state.update(cx, |state, _| {
                             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1651,6 +1676,7 @@ impl Render for AppShell {
                 )
             });
         let title_bar = render_title_bar(
+            show_apps,
             crate::active_appearance::current(cx).app_icon,
             state
                 .account
@@ -1905,6 +1931,7 @@ impl Render for AppShell {
                         cx,
                     )),
             )
+            .children(self.rail_flyout_overlay(cx))
             .children(splash)
             .children(self.email_prompt.clone())
             .children(self.lightbox.clone())

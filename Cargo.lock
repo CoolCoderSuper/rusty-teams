@@ -289,6 +289,7 @@ dependencies = [
  "directories",
  "embed-resource",
  "gpui-kit",
+ "gpui-pre-linux",
  "gpui-pre-reqwest-client",
  "graph",
  "image",
@@ -390,6 +391,7 @@ dependencies = [
  "calling",
  "chatsvc",
  "chrono",
+ "encoding_rs",
  "futures-util",
  "gpui-kit",
  "graph",
@@ -402,6 +404,8 @@ dependencies = [
  "serde",
  "serde_json",
  "session",
+ "sha2 0.10.9",
+ "spellbook",
  "store",
  "teams-core",
  "tempfile",
@@ -1253,12 +1257,14 @@ dependencies = [
  "image",
  "libc",
  "libwebrtc",
+ "log",
  "ndarray",
  "nokhwa",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "ort",
  "pollster 0.2.5",
+ "realfft",
  "serde",
  "serde_json",
  "session",
@@ -1530,6 +1536,8 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 name = "cli"
 version = "0.10.1"
 dependencies = [
+ "chatsvc",
+ "chrono",
  "clap",
  "graph",
  "session",
@@ -9034,6 +9042,16 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "spellbook"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d204abcbdf8e88729306a8d0ca01a79d8a49969fe1f84696909d6dbc4321c1a"
+dependencies = [
+ "foldhash 0.2.0",
+ "hashbrown 0.17.1",
 ]
 
 [[package]]

@@ -291,8 +291,10 @@ rail:
   bot_chat_unavailable: "Nessuna chat esistente trovata con questa app."
   activity: Attività
   chat: Chat
+  chat_short: Chat
   teams: Team
   calendar: Calendario
+  calendar_short: Calendario
   calls: Chiamate
   agents: Agenti
   shortcut_activity: Apri Attività
@@ -747,6 +749,7 @@ auth:
     checking: Verifica in corso…
 shell:
   settings_and_more: Impostazioni e altro
+  show_apps: Mostra app
   search_hint: Cerca chat, persone e canali
   restart_to_update: Riavvia per aggiornare
   restarting: Riavvio in corso...

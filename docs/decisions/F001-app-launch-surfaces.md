@@ -3,7 +3,7 @@ status: proposed
 date: 2026-12-14
 ---
 
-# ADR 0043: Launch personal apps from Teams definitions
+# ADR F001: Launch personal apps from Teams definitions
 
 ## Context
 

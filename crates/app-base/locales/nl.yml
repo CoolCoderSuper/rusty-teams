@@ -278,8 +278,10 @@ rail:
   bot_chat_unavailable: "Geen bestaande chat met deze app gevonden."
   activity: Activiteit
   chat: Chat
+  chat_short: Chat
   teams: Teams
   calendar: Agenda
+  calendar_short: Agenda
   calls: Gesprekken
   agents: Agents
   shortcut_activity: Activiteit openen
@@ -716,6 +718,7 @@ auth:
     sign_in_page: "Aanmeldpagina: %{host}"
 shell:
   settings_and_more: Instellingen en meer
+  show_apps: Apps weergeven
 status_menu:
   guest_org: "%{name} (Gast)"
   view_account: Account bekijken

@@ -120,6 +120,14 @@ fn rail_items(
     items
 }
 
+fn display_label(item: &RailItem) -> String {
+    match item.tab {
+        SidebarTab::Chats => tr("rail.chat_short"),
+        SidebarTab::Calendar => tr("rail.calendar_short"),
+        _ => item.label.clone(),
+    }
+}
+
 fn tooltip_text(item: &RailItem) -> SharedString {
     match keys_for_label(item.shortcut_label) {
         Some(keys) => format!("{} ({keys})", item.label).into(),
@@ -304,7 +312,7 @@ pub struct RailView {
 
 fn item_element(item: &RailItem, active: bool) -> Stateful<Div> {
     rail_face(
-        item.label.clone(),
+        display_label(item),
         item.icon,
         item.badge,
         tooltip_text(item),
@@ -661,7 +669,7 @@ impl Render for RailView {
 mod tests {
     use app_base::ui_locale::apply_locale;
 
-    use super::{RailBadge, count_badge_for, rail_items, tooltip_text};
+    use super::{RailBadge, count_badge_for, display_label, rail_items, tooltip_text};
     use crate::i18n::tr;
     use crate::views::sidebar::SidebarTab;
 
@@ -858,6 +866,27 @@ mod tests {
                 SidebarTab::Calls
             ]
         );
+    }
+
+    #[test]
+    fn french_rail_uses_short_labels_and_preserves_full_tooltips() {
+        let _guard = crate::i18n::locale_test_lock();
+        apply_locale("fr");
+        let items = rail_items(0, 0, false, true, true, true, None);
+        let chat = items
+            .iter()
+            .find(|item| item.tab == SidebarTab::Chats)
+            .unwrap();
+        let calendar = items
+            .iter()
+            .find(|item| item.tab == SidebarTab::Calendar)
+            .unwrap();
+        assert_eq!(display_label(chat), "Tchat");
+        assert_eq!(display_label(calendar), "Agenda");
+        assert_eq!(chat.label, "Conversation");
+        assert_eq!(calendar.label, "Calendrier");
+        assert!(tooltip_text(chat).starts_with("Conversation"));
+        assert!(tooltip_text(calendar).starts_with("Calendrier"));
     }
 
     #[test]
