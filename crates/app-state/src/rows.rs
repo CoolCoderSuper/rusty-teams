@@ -17,7 +17,7 @@ use teams_core::{
 
 pub use crate::call_rows::{
     CallCard, CallIcon, CallNotice, CallParticipant, MeetingInfo, MeetingSlot, RecapCard,
-    RecordingCard,
+    RecordingCard, RecordingSummary,
 };
 use crate::call_rows::{CallClock, CallNames, CallSource, CallTimeline, call_card, roster_card};
 use crate::card_state::CardOverride;
@@ -994,9 +994,18 @@ pub fn flat_rows(records: &[MessageRecord], context: &RowContext, has_older: boo
     }
     let events: Vec<Option<CallEvent>> = records.iter().map(call_event).collect();
     let timeline = CallTimeline::with_records(&events, &records.iter().collect::<Vec<_>>());
+    // Facilitator can publish its wrap-up after the end event. Only associate
+    // app-posted Loop cards until the next call starts, never later chat files.
+    let mut last_recap: Option<usize> = None;
     let mut previous_day: Option<NaiveDate> = None;
     let quoted = quoted_texts(records);
     for (index, (record, event)) in records.iter().zip(&events).enumerate() {
+        if event
+            .as_ref()
+            .is_some_and(|event| matches!(event.phase, CallPhase::Started | CallPhase::Ended))
+        {
+            last_recap = None;
+        }
         if timeline.hides(index) {
             continue;
         }
@@ -1006,6 +1015,36 @@ pub fn flat_rows(records: &[MessageRecord], context: &RowContext, has_older: boo
         };
         if let Some(call) = row.call.as_mut() {
             call.started &= timeline.is_live_start(index);
+            if let Some(recap) = &mut call.recap {
+                last_recap = Some(rows.len());
+                for previous in rows.iter().rev() {
+                    let Row::Message(message) = previous else {
+                        continue;
+                    };
+                    if message.created_at < recap.started_at {
+                        break;
+                    }
+                    if !message.deleted && message.created_at <= recap.ended_at {
+                        recap.files.extend(message.files.iter().cloned());
+                    }
+                }
+            }
+        }
+        if !row.deleted
+            && row.application_id.is_some()
+            && !row.files.is_empty()
+            && let Some(Row::Message(previous)) = last_recap.and_then(|i| rows.get_mut(i))
+            && let Some(recap) = previous.call.as_mut().and_then(|call| call.recap.as_mut())
+            && row.created_at <= recap.ended_at + Duration::minutes(5)
+        {
+            for file in &row.files {
+                if file.kind == teams_core::FileKind::Loop
+                    && !file.open_url.is_empty()
+                    && !recap.files.iter().any(|old| old.open_url == file.open_url)
+                {
+                    recap.files.push(file.clone());
+                }
+            }
         }
         let day = context.offset.at(record.created_at).date_naive();
         if previous_day == Some(day) {
@@ -2400,6 +2439,43 @@ mod tests {
             })
             .collect();
         assert_eq!(sides, [(true, Some("me")), (false, Some("u"))]);
+    }
+
+    #[test]
+    fn recap_includes_one_late_loop_and_stops_at_the_next_call() {
+        let meeting = |phase| {
+            let mut event = call_event_of(phase, "m", "u", Some(20), &["u"]);
+            event.call_type = CallType::Meeting;
+            event
+        };
+        let mut note = record_by("note", "bot", 9, 1, 7);
+        note.sender_application_id = Some("app".into());
+        note.body_html=r#"<a href="https://example.sharepoint.com/:fl:/g/notes" itemtype="http://schema.skype.com/FluidAutoEmbedLink">Notes.loop</a>"#.into();
+        let mut next = call_record("next", 9, meeting(CallPhase::Started));
+        next.created_at = note.created_at;
+        let mut other = note.clone();
+        other.body_html = other.body_html.replace("g/notes", "g/other");
+        let rows = flat_rows(
+            &[
+                call_record("rec", 9, meeting(CallPhase::RecordingStarted)),
+                call_record("end", 9, meeting(CallPhase::Ended)),
+                note.clone(),
+                note,
+                next,
+                other,
+            ],
+            &call_context(),
+            false,
+        );
+        let recap = rows
+            .iter()
+            .find_map(|row| match row {
+                Row::Message(m) => m.call.as_ref()?.recap.as_ref(),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(recap.files.len(), 1);
+        assert_eq!(recap.files[0].name, "Notes.loop");
     }
 
     #[test]

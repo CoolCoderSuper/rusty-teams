@@ -275,8 +275,11 @@ impl LocalVideo {
         self.quality
     }
 
-    pub fn set_video_quality(&mut self, quality: VideoQuality) {
-        self.quality = quality;
+    /// Returns whether an existing capture needs to be reopened.
+    pub fn set_video_quality(&mut self, quality: VideoQuality) -> bool {
+        let previous = std::mem::replace(&mut self.quality, quality);
+        previous.capture_height() != quality.capture_height()
+            || previous.largest_sensor_height() != quality.largest_sensor_height()
     }
 
     pub fn set_motion(&mut self, motion: bool) {

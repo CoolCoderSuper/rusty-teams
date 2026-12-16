@@ -269,10 +269,10 @@ pub struct TableCell {
 }
 
 impl TableCell {
-    fn of(spans: &[Span], align: Align) -> TableCell {
+    fn of(spans: &[Span], align: Align, context: TextContext) -> TableCell {
         let mut images = Vec::new();
         collect_images(spans, &mut images);
-        let inline = inline_of(spans);
+        let inline = inline_of(spans, context);
         let inline = if images.is_empty() {
             inline
         } else {
@@ -475,14 +475,25 @@ pub fn emoji_urls(blocks: &[Block]) -> Vec<String> {
 }
 
 pub fn layout_blocks(spans: &[Span]) -> Vec<Block> {
-    layout_blocks_with(spans, true, true)
+    layout_blocks_with(spans, true, true, TextContext::Message)
 }
 
 pub fn layout_card_blocks(spans: &[Span]) -> Vec<Block> {
-    layout_blocks_with(spans, true, false)
+    layout_blocks_with(spans, true, false, TextContext::Card)
 }
 
-fn layout_blocks_with(spans: &[Span], split_images: bool, frame_code: bool) -> Vec<Block> {
+#[derive(Clone, Copy)]
+enum TextContext {
+    Message,
+    Card,
+}
+
+fn layout_blocks_with(
+    spans: &[Span],
+    split_images: bool,
+    frame_code: bool,
+    context: TextContext,
+) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut current = Inline::default();
     for span in spans {
@@ -499,7 +510,7 @@ fn layout_blocks_with(spans: &[Span], split_images: bool, frame_code: bool) -> V
                 children,
             } => {
                 flush(&mut current, &mut blocks, frame_code);
-                let mut inner = layout_blocks_with(children, false, frame_code);
+                let mut inner = layout_blocks_with(children, false, frame_code, context);
                 unlink(&mut inner);
                 if !inner.is_empty() {
                     blocks.push(Block::Reply {
@@ -510,14 +521,14 @@ fn layout_blocks_with(spans: &[Span], split_images: bool, frame_code: bool) -> V
             }
             Span::BlockQuote(children) => {
                 flush(&mut current, &mut blocks, frame_code);
-                let inner = layout_blocks_with(children, false, frame_code);
+                let inner = layout_blocks_with(children, false, frame_code, context);
                 if !inner.is_empty() {
                     blocks.push(Block::Quote(inner));
                 }
             }
             Span::Indent { level, children } => {
                 flush(&mut current, &mut blocks, frame_code);
-                let inner = layout_blocks_with(children, split_images, frame_code);
+                let inner = layout_blocks_with(children, split_images, frame_code, context);
                 if !inner.is_empty() {
                     blocks.push(Block::Indent {
                         level: *level,
@@ -536,7 +547,7 @@ fn layout_blocks_with(spans: &[Span], split_images: bool, frame_code: bool) -> V
                     // The bullet shares the item's line, so code alone in an item is
                     // not "alone on its line": it stays an inline chip instead of
                     // becoming a framed code line.
-                    .map(|item| layout_blocks_with(item, false, false))
+                    .map(|item| layout_blocks_with(item, false, false, context))
                     .filter(|item| !item.is_empty())
                     .collect();
                 if !items.is_empty() {
@@ -558,7 +569,11 @@ fn layout_blocks_with(spans: &[Span], split_images: bool, frame_code: bool) -> V
                     .map(|row| {
                         (row.iter().enumerate())
                             .map(|(column, cell)| {
-                                TableCell::of(cell, aligns.get(column).copied().unwrap_or_default())
+                                TableCell::of(
+                                    cell,
+                                    aligns.get(column).copied().unwrap_or_default(),
+                                    context,
+                                )
                             })
                             .collect()
                     })
@@ -572,7 +587,7 @@ fn layout_blocks_with(spans: &[Span], split_images: bool, frame_code: bool) -> V
             }
             Span::Heading { level, children } => {
                 flush(&mut current, &mut blocks, frame_code);
-                let inline = inline_of(children);
+                let inline = inline_of(children, context);
                 if !inline.is_blank() {
                     blocks.push(Block::Heading {
                         level: *level,
@@ -591,6 +606,7 @@ fn layout_blocks_with(spans: &[Span], split_images: bool, frame_code: bool) -> V
                 });
             }
             other => append_inline(
+                context,
                 std::slice::from_ref(other),
                 StyleFlags::default(),
                 None,
@@ -602,9 +618,9 @@ fn layout_blocks_with(spans: &[Span], split_images: bool, frame_code: bool) -> V
     blocks
 }
 
-fn inline_of(spans: &[Span]) -> Inline {
+fn inline_of(spans: &[Span], context: TextContext) -> Inline {
     let mut inline = Inline::default();
-    append_inline(spans, StyleFlags::default(), None, &mut inline);
+    append_inline(context, spans, StyleFlags::default(), None, &mut inline);
     inline.trim_end();
     pad_code(inline)
 }
@@ -707,7 +723,13 @@ fn pad_code(inline: Inline) -> Inline {
     padded
 }
 
-fn append_inline(spans: &[Span], style: StyleFlags, link: Option<&str>, out: &mut Inline) {
+fn append_inline(
+    context: TextContext,
+    spans: &[Span],
+    style: StyleFlags,
+    link: Option<&str>,
+    out: &mut Inline,
+) {
     for span in spans {
         match span {
             Span::Text(text) if link.is_none() && !style.code => {
@@ -716,6 +738,7 @@ fn append_inline(spans: &[Span], style: StyleFlags, link: Option<&str>, out: &mu
             Span::Text(text) if !style.code => push_with_emoji(text, style, link, out),
             Span::Text(text) => out.push(text, style, link),
             Span::Bold(children) => append_inline(
+                context,
                 children,
                 StyleFlags {
                     bold: true,
@@ -725,6 +748,7 @@ fn append_inline(spans: &[Span], style: StyleFlags, link: Option<&str>, out: &mu
                 out,
             ),
             Span::Italic(children) => append_inline(
+                context,
                 children,
                 StyleFlags {
                     italic: true,
@@ -734,6 +758,7 @@ fn append_inline(spans: &[Span], style: StyleFlags, link: Option<&str>, out: &mu
                 out,
             ),
             Span::Strike(children) => append_inline(
+                context,
                 children,
                 StyleFlags {
                     strike: true,
@@ -743,6 +768,7 @@ fn append_inline(spans: &[Span], style: StyleFlags, link: Option<&str>, out: &mu
                 out,
             ),
             Span::Underline(children) => append_inline(
+                context,
                 children,
                 StyleFlags {
                     underline: true,
@@ -752,6 +778,7 @@ fn append_inline(spans: &[Span], style: StyleFlags, link: Option<&str>, out: &mu
                 out,
             ),
             Span::Superscript(children) => append_inline(
+                context,
                 children,
                 StyleFlags {
                     script: Some(Script::Super),
@@ -761,6 +788,7 @@ fn append_inline(spans: &[Span], style: StyleFlags, link: Option<&str>, out: &mu
                 out,
             ),
             Span::Subscript(children) => append_inline(
+                context,
                 children,
                 StyleFlags {
                     script: Some(Script::Sub),
@@ -771,6 +799,7 @@ fn append_inline(spans: &[Span], style: StyleFlags, link: Option<&str>, out: &mu
             ),
             Span::Sized(FontSize::Hidden, _) => {}
             Span::Sized(size, children) => append_inline(
+                context,
                 children,
                 StyleFlags {
                     size: Some(*size),
@@ -784,6 +813,7 @@ fn append_inline(spans: &[Span], style: StyleFlags, link: Option<&str>, out: &mu
                 background,
                 children,
             } => append_inline(
+                context,
                 children,
                 StyleFlags {
                     color: color.or(style.color),
@@ -795,6 +825,7 @@ fn append_inline(spans: &[Span], style: StyleFlags, link: Option<&str>, out: &mu
             ),
             Span::Heading { children, .. } => {
                 append_inline(
+                    context,
                     children,
                     StyleFlags {
                         bold: true,
@@ -822,6 +853,7 @@ fn append_inline(spans: &[Span], style: StyleFlags, link: Option<&str>, out: &mu
                 link,
             ),
             Span::Link { url, children } => append_inline(
+                context,
                 children,
                 StyleFlags {
                     link: true,
@@ -831,7 +863,10 @@ fn append_inline(spans: &[Span], style: StyleFlags, link: Option<&str>, out: &mu
                 out,
             ),
             Span::Mention { name, id } => {
-                let label = format!("@{}", name.trim_start_matches('@'));
+                let label = match context {
+                    TextContext::Message => format!("@{}", name.trim_start_matches('@')),
+                    TextContext::Card => name.clone(),
+                };
                 let profile_link = id
                     .as_deref()
                     .filter(|id| id.starts_with(PROFILE_LINK_PREFIX));
@@ -848,12 +883,12 @@ fn append_inline(spans: &[Span], style: StyleFlags, link: Option<&str>, out: &mu
             Span::Quote { children, .. }
             | Span::BlockQuote(children)
             | Span::Indent { children, .. } => {
-                append_inline(children, style, link, out);
+                append_inline(context, children, style, link, out);
                 out.push("\n", style, link);
             }
             Span::List { items, .. } => {
                 for item in items {
-                    append_inline(item, style, link, out);
+                    append_inline(context, item, style, link, out);
                     out.push("\n", style, link);
                 }
             }
@@ -863,7 +898,7 @@ fn append_inline(spans: &[Span], style: StyleFlags, link: Option<&str>, out: &mu
                         if index > 0 {
                             out.push(" ", style, link);
                         }
-                        append_inline(cell, style, link, out);
+                        append_inline(context, cell, style, link, out);
                     }
                     out.push("\n", style, link);
                 }
@@ -1118,6 +1153,19 @@ mod tests {
             inline.links(),
             vec![(0..21, "https://target.example".to_owned())]
         );
+    }
+
+    #[test]
+    fn card_mentions_preserve_the_display_text_inside_formatting() {
+        let blocks = layout_card_blocks(&[Span::Bold(vec![Span::Mention {
+            name: "Ada".into(),
+            id: None,
+        }])]);
+        let Block::Paragraph(inline) = &blocks[0] else {
+            panic!("paragraph expected")
+        };
+        assert_eq!(inline.text, "Ada");
+        assert!(inline.segments[0].style.mention);
     }
 
     #[test]

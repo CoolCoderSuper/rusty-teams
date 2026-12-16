@@ -16,6 +16,7 @@ fn chat_app(app_id: &str, name: &str, bot_ids: &[&str]) -> chatsvc::ChatApp {
         accent_color: None,
         web_application_resource: None,
         valid_domains: Vec::new(),
+        personal_tabs: vec![],
     }
 }
 fn bot_message(application_id: &str) -> Message {

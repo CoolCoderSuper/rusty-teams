@@ -410,6 +410,15 @@ settings:
     call_queue: "Appels de la file d'attente"
     delegate: "Appels délégués"
 rail:
+  apps: "Applications"
+  teams_web: "Teams sur le web"
+  tab_failed: "Impossible de charger l’onglet Teams."
+  use_teams_host: "Utiliser l’hôte Teams"
+  open_website: "Ouvrir le site de l’application"
+  app_start_failed: "Impossible de démarrer le navigateur intégré."
+  app_unavailable: "Aucun onglet compatible trouvé. Ouvrez cette application dans Teams sur le web."
+  reload_apps: "Actualiser les applications"
+  bot_chat_unavailable: "Impossible de trouver une conversation existante avec cette application."
   activity: Activité
   chat: Conversation
   teams: Teams
@@ -877,11 +886,23 @@ calls:
   mini:
     back_to_call: "Retour à l'appel"
   options:
+    ai_menu: "Copilot et Facilitateur"
+    ai_policy: "Autoriser Copilot et Facilitateur"
+    start_facilitator: "Démarrer Facilitateur"
+    start_notes: "Démarrer les notes en direct"
+    notes_active: "Facilitateur prend des notes."
+    stop_facilitator: "Arrêter Facilitateur"
+    ai_warning: "Facilitateur partage les notes IA avec les participants et peut démarrer la transcription."
+    ai_unavailable: "Facilitateur est indisponible avec ces paramètres."
+    ai_save: "Enregistrez les modifications avant d’utiliser Facilitateur."
+    facilitator_failed: "Teams n’a pas pu modifier Facilitateur pour cette réunion."
     attendee_camera: "Autoriser la caméra pour les participants"
     attendee_mic: "Autoriser le micro pour les participants"
     bypass_lobby: "Qui peut contourner la salle d'attente"
     chat: "Conversation de la réunion"
     choice:
+      only_during_the_meeting: "Uniquement pendant la réunion"
+      during_and_after_the_meeting: "Pendant et après la réunion"
       everyone: "Tout le monde"
       in_meeting_only: "Pendant la réunion uniquement"
       off: "Désactivée"
@@ -957,7 +978,10 @@ calls:
     like: "J'aime"
     surprised: "Surpris"
   recap:
+    no_content: "Aucun contenu n’a été partagé"
     content: "Contenu"
+    speaker_one: "%{count} intervenant"
+    speaker_many: "%{count} intervenants"
     expires_many: "Expire dans %{count} jours"
     expires_one: "Expire dans 1 jour"
     view: "Afficher le récapitulatif"
@@ -1991,6 +2015,8 @@ state:
     title_recording_started: "L'enregistrement a démarré"
     title_recording_stopped: "Enregistrement arrêté"
     title_recording_ready: "L'enregistrement est prêt"
+    title_recording_failed: "Échec de l’enregistrement"
+    recording_delayed: "L’enregistrement n’est pas encore disponible"
     title_transcript_started: "La transcription a démarré"
     title_colon: "%{title} :"
     title_period: "%{title}."

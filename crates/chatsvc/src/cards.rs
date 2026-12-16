@@ -115,6 +115,7 @@ pub struct ChatApp {
     pub accent_color: Option<String>,
     pub web_application_resource: Option<String>,
     pub valid_domains: Vec<String>,
+    pub personal_tabs: Vec<(String, String)>,
 }
 
 impl ChatApp {
@@ -360,7 +361,11 @@ pub fn parse_chat_apps(body: &Value) -> Result<Vec<ChatApp>> {
         .pointer("/value/definitions")
         .and_then(Value::as_array)
         .ok_or_else(|| Error::UnexpectedAnswer("no app definitions".into()))?;
-    Ok(definitions
+    Ok(parse_definitions(definitions))
+}
+
+pub(crate) fn parse_definitions(definitions: &[Value]) -> Vec<ChatApp> {
+    definitions
         .iter()
         .filter_map(|definition| {
             let text = |key: &str| {
@@ -386,6 +391,19 @@ pub fn parse_chat_apps(body: &Value) -> Result<Vec<ChatApp>> {
                     .pointer("/webApplicationInfo/resource")
                     .and_then(Value::as_str)
                     .map(str::to_owned),
+                personal_tabs: definition
+                    .get("staticTabs")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter(|tab| crate::app_catalog::desktop_personal_tab(tab))
+                    .filter_map(|tab| {
+                        Some((
+                            tab.get("entityId")?.as_str()?.to_owned(),
+                            tab.get("contentUrl")?.as_str()?.to_owned(),
+                        ))
+                    })
+                    .collect(),
                 valid_domains: definition
                     .get("validDomains")
                     .and_then(Value::as_array)
@@ -395,7 +413,7 @@ pub fn parse_chat_apps(body: &Value) -> Result<Vec<ChatApp>> {
                     .collect(),
             })
         })
-        .collect())
+        .collect()
 }
 
 #[cfg(test)]
@@ -558,6 +576,7 @@ mod tests {
             small_image_url: None,
             accent_color: None,
             web_application_resource: None,
+            personal_tabs: vec![],
             valid_domains: domains.iter().map(|domain| (*domain).to_owned()).collect(),
         }
     }

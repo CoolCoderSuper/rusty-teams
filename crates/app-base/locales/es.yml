@@ -267,6 +267,15 @@ settings:
   calls:
     ringtones: Tonos de llamada
 rail:
+  apps: "Aplicaciones"
+  teams_web: "Teams en la web"
+  tab_failed: "No se pudo cargar la pestaña de Teams."
+  use_teams_host: "Usar el host de Teams"
+  open_website: "Abrir el sitio de la aplicación"
+  app_start_failed: "No se pudo iniciar el navegador integrado."
+  app_unavailable: "No se encontró una pestaña compatible. Abre la aplicación en Teams en la web."
+  reload_apps: "Actualizar aplicaciones"
+  bot_chat_unavailable: "No se encontró un chat existente con esta aplicación."
   activity: Actividad
   chat: Chat
   teams: Teams
@@ -372,6 +381,10 @@ install:
   up_to_date: Rusty Teams está actualizado
   update_failed: "La búsqueda de actualizaciones ha fallado: %{detail}"
 calls:
+  recap:
+    speaker_one: "%{count} orador"
+    speaker_many: "%{count} oradores"
+    no_content: "No se compartió contenido"
   notice:
     not_connected: Aún no hay conexión con Teams
     call_elsewhere: "Ya estás en una llamada en otra organización"

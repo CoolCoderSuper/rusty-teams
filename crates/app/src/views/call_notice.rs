@@ -120,12 +120,14 @@ fn recap_header(recap: &RecapCard, index: usize, open: RowAction, share: RowActi
             h_flex()
                 .pt(px(2.))
                 .gap(px(4.))
-                .child(
-                    plain_button(format!("recap-share-{index}"), share)
-                        .w(px(BUTTON_HEIGHT))
-                        .hover(|button| button.bg(theme::popup_hover()))
-                        .child(symbol("ios_share", ICON_SIZE, theme::text_soft())),
-                )
+                .when_some(share, |row, share| {
+                    row.child(
+                        plain_button(format!("recap-share-{index}"), Some(share))
+                            .w(px(BUTTON_HEIGHT))
+                            .hover(|button| button.bg(theme::popup_hover()))
+                            .child(symbol("ios_share", ICON_SIZE, theme::text_soft())),
+                    )
+                })
                 .child(
                     plain_button(format!("recap-view-{index}"), open)
                         .w(px(VIEW_RECAP_WIDTH))
@@ -147,7 +149,13 @@ fn divider() -> Div {
 }
 
 fn transcript_chip(index: usize, transcript: RowAction) -> Stateful<Div> {
-    plain_button(format!("recap-transcript-{index}"), transcript)
+    content_chip(format!("recap-transcript-{index}"), transcript)
+        .child(symbol("description", ICON_SIZE, theme::accent_text()))
+        .child(tr("calls.transcript.title"))
+}
+
+fn content_chip(id: String, action: RowAction) -> Stateful<Div> {
+    plain_button(id, action)
         .min_w(px(CHIP_MIN_WIDTH))
         .px(px(8.))
         .gap(px(CHIP_ICON_GAP))
@@ -158,8 +166,6 @@ fn transcript_chip(index: usize, transcript: RowAction) -> Stateful<Div> {
         .text_size(px(TEXT_SIZE))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme::text())
-        .child(symbol("description", ICON_SIZE, theme::accent_text()))
-        .child(tr("calls.transcript.title"))
 }
 
 fn thumbnail_image(recording: &RecordingCard, directory: &Directory) -> AnyElement {
@@ -185,7 +191,7 @@ fn thumbnail_image(recording: &RecordingCard, directory: &Directory) -> AnyEleme
 }
 
 fn recording_thumbnail(
-    recording: &RecordingCard,
+    recording: Option<&RecordingCard>,
     index: usize,
     directory: &Directory,
     open: RowAction,
@@ -201,26 +207,41 @@ fn recording_thumbnail(
                 .h(px(THUMB_HEIGHT))
                 .rounded(px(THUMB_RADIUS))
                 .overflow_hidden()
-                .cursor_pointer()
-                .hover(|tile| tile.opacity(0.92))
-                .child(thumbnail_image(recording, directory))
-                .children(recording.duration.clone().map(|duration| {
-                    div()
-                        .absolute()
-                        .right(px(BADGE_INSET_RIGHT))
-                        .bottom(px(BADGE_INSET_BOTTOM))
-                        .px(px(6.))
-                        .py(px(1.))
-                        .rounded(px(2.))
-                        .bg(black().opacity(0.5))
-                        .text_size(px(TEXT_SIZE))
-                        .line_height(px(16.))
-                        .text_color(theme::white())
-                        .child(duration)
-                }))
-                .when_some(open, |tile, open| tile.on_click(move |_, _, cx| open(cx))),
+                .child(match recording {
+                    Some(recording) => thumbnail_image(recording, directory),
+                    None => h_flex()
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .bg(theme::code_surface())
+                        .child(symbol("videocam", ICON_SIZE, theme::text()))
+                        .into_any_element(),
+                })
+                .children(
+                    recording
+                        .map_or_else(|| Some(tr("calls.options.saving")), |r| r.duration.clone())
+                        .map(|duration| {
+                            div()
+                                .absolute()
+                                .right(px(BADGE_INSET_RIGHT))
+                                .bottom(px(BADGE_INSET_BOTTOM))
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded(px(2.))
+                                .bg(black().opacity(0.5))
+                                .text_size(px(TEXT_SIZE))
+                                .line_height(px(16.))
+                                .text_color(theme::white())
+                                .child(duration)
+                        }),
+                )
+                .when_some(open, |tile, open| {
+                    tile.cursor_pointer()
+                        .hover(|tile| tile.opacity(0.92))
+                        .on_click(move |_, _, cx| open(cx))
+                }),
         )
-        .children(recording.expires_in_days.map(|days| {
+        .children(recording.and_then(|r| r.expires_in_days).map(|days| {
             h_flex()
                 .h(px(EXPIRY_LINE))
                 .justify_center()
@@ -249,6 +270,7 @@ fn recap_card(
         transcript,
         share,
     } = actions;
+    let issue = recap.recording_issue(chrono::Utc::now());
     v_flex()
         .mt(px(CARD_TOP))
         .w_full()
@@ -269,28 +291,91 @@ fn recap_card(
                         .flex_1()
                         .min_w_0()
                         .child(
-                            div()
+                            h_flex()
+                                .items_center()
+                                .gap(px(4.))
                                 .text_size(px(TEXT_SIZE))
                                 .line_height(px(16.))
-                                .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme::text_soft())
-                                .child(tr("calls.recap.content")),
+                                .when_some(recap.speakers, |line, count| {
+                                    let key = if count == 1 {
+                                        "calls.recap.speaker_one"
+                                    } else {
+                                        "calls.recap.speaker_many"
+                                    };
+                                    line.child(symbol("person", 16., theme::accent_text()))
+                                        .child(tr_with(key, &[("count", &count.to_string())]))
+                                })
+                                .when(recap.speakers.is_none(), |line| {
+                                    line.font_weight(FontWeight::SEMIBOLD)
+                                        .child(tr("calls.recap.content"))
+                                }),
                         )
                         .child(
                             h_flex()
                                 .mt(px(CONTENT_GAP_TOP))
                                 .mb(px(CONTENT_GAP_BOTTOM))
-                                .when(recap.recording.transcript, |chips| {
+                                .flex_wrap()
+                                .gap(px(6.))
+                                .when_some(issue, |chips, key| {
+                                    chips.child(
+                                        div()
+                                            .text_size(px(TEXT_SIZE))
+                                            .text_color(theme::text_soft())
+                                            .child(tr(key)),
+                                    )
+                                })
+                                .when(
+                                    issue.is_none() && !recap.transcript && recap.files.is_empty(),
+                                    |chips| {
+                                        chips.child(
+                                            div()
+                                                .text_size(px(TEXT_SIZE))
+                                                .text_color(theme::text_soft())
+                                                .child(tr("calls.recap.no_content")),
+                                        )
+                                    },
+                                )
+                                .when(recap.transcript, |chips| {
                                     chips.child(transcript_chip(index, transcript))
-                                }),
+                                })
+                                .children(recap.files.iter().enumerate().map(|(slot, file)| {
+                                    let url = file.open_url.clone();
+                                    let action: RowAction = if url.is_empty() {
+                                        None
+                                    } else {
+                                        Some(Box::new(move |cx| {
+                                            app_base::open_link::open_url(cx, &url);
+                                        }))
+                                    };
+                                    let glyph = if file.kind == teams_core::FileKind::Loop {
+                                        "loop"
+                                    } else {
+                                        "description"
+                                    };
+                                    content_chip(format!("recap-file-{index}-{slot}"), action)
+                                        .max_w_full()
+                                        .flex_shrink(1.)
+                                        .child(symbol(glyph, ICON_SIZE, theme::accent_text()))
+                                        .child(div().min_w_0().truncate().child(file.name.clone()))
+                                })),
                         ),
                 )
-                .child(recording_thumbnail(
-                    &recap.recording,
-                    index,
-                    directory,
-                    open_recording,
-                )),
+                .when(
+                    issue.is_none()
+                        && recap
+                            .recording
+                            .as_ref()
+                            .is_none_or(|r| r.url.as_deref().is_some_and(|url| !url.is_empty())),
+                    |row| {
+                        row.child(recording_thumbnail(
+                            recap.recording.as_ref(),
+                            index,
+                            directory,
+                            open_recording,
+                        ))
+                    },
+                ),
         )
 }
 

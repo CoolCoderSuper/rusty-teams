@@ -5,7 +5,7 @@ use gpui_kit::*;
 use session::trusted_url::{HostRule, trusted_https_url};
 
 #[cfg(windows)]
-mod native_windows;
+pub(crate) mod native_windows;
 #[cfg(windows)]
 use native_windows as native;
 #[cfg(not(windows))]
@@ -14,6 +14,12 @@ mod native_stub;
 use native_stub as native;
 
 use native::Native;
+#[cfg(any(windows, test))]
+mod loop_document;
+#[cfg(any(windows, test))]
+mod loop_view;
+#[cfg(windows)]
+pub use loop_view::{LoopBody, LoopEdit, LoopTitle, loop_slot, loop_url};
 pub use native::available;
 #[cfg(windows)]
 pub use native::configure;
@@ -64,7 +70,7 @@ pub fn play(key: SharedString, content_url: &str, window: &mut Window, cx: &mut 
     let Some(url) = player_url(content_url).filter(|_| available()) else {
         return false;
     };
-    stop(cx);
+    stop_player(cx);
     let Some((native, mut new_windows)) = Native::open(&url, window) else {
         return false;
     };
@@ -86,6 +92,26 @@ pub fn play(key: SharedString, content_url: &str, window: &mut Window, cx: &mut 
 }
 
 pub fn stop(cx: &mut App) {
+    stop_player(cx);
+}
+
+#[cfg(windows)]
+pub(crate) use loop_view::obscure as obscure_loops;
+
+pub fn leave_conversation(window: &Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    #[cfg(windows)]
+    loop_view::stop(id, cx);
+    if cx
+        .try_global::<InlineVideo>()
+        .and_then(|state| state.playing.as_ref())
+        .is_some_and(|player| player.window == id)
+    {
+        stop_player(cx);
+    }
+}
+
+fn stop_player(cx: &mut App) {
     if !cx.has_global::<InlineVideo>() {
         return;
     }
@@ -134,9 +160,11 @@ pub fn sentinel() -> impl IntoElement {
                 playing.window == window_id && playing.painted_in.get() != frame
             })
         },
-        |_, orphaned, _, cx| {
+        |_, orphaned, _window, cx| {
+            #[cfg(windows)]
+            loop_view::finish_frame(_window.window_handle().window_id(), cx);
             if orphaned {
-                stop(cx);
+                stop_player(cx);
             }
         },
     )
@@ -159,6 +187,18 @@ fn clipped_parts(bounds: Bounds<Pixels>, visible: Bounds<Pixels>) -> Vec<Bounds<
         parts.push(Bounds::from_corners(
             point(bounds.left(), visible.bottom()),
             bounds.bottom_right(),
+        ));
+    }
+    if visible.left() > bounds.left() {
+        parts.push(Bounds::from_corners(
+            point(bounds.left(), visible.top()),
+            point(visible.left(), visible.bottom()),
+        ));
+    }
+    if visible.right() < bounds.right() {
+        parts.push(Bounds::from_corners(
+            point(visible.right(), visible.top()),
+            point(bounds.right(), visible.bottom()),
         ));
     }
     parts
@@ -215,5 +255,10 @@ mod tests {
         assert_eq!(parts[0].size.height, px(30.));
         assert_eq!(parts[1].origin.y, px(80.));
         assert!(clipped_parts(bounds, bounds).is_empty());
+        let visible = Bounds::new(point(px(10.), px(30.)), size(px(80.), px(50.)));
+        let parts = clipped_parts(bounds, visible);
+        assert_eq!(parts.len(), 4);
+        assert_eq!(parts[2].right(), visible.left());
+        assert_eq!(parts[3].left(), visible.right());
     }
 }

@@ -96,6 +96,7 @@ pub use camera::{CameraCaptureStats, CameraDevice, camera_entries};
 pub use captions::{CaptionEntry, CaptionState, SPOKEN_LANGUAGES};
 pub use control::{
     CallCommand, CallControl, CallHandle, CallUpdate, MicStatus, Progress, call_channel,
+    call_channel_with_quality,
 };
 pub use devices::{AudioDevice, DeviceChoice, DeviceEntry, DeviceLists};
 pub use diagnostics::{CallDiagnostics, SdpLine, SdpSummary, StatsSample};

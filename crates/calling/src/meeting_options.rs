@@ -17,6 +17,13 @@ const REACTIONS: &str = "AllowTeamsMeetingReactions";
 const AUTO_RECORD: &str = "AutoRecordAndTranscribeMode";
 const RECORD_ON: &str = "AutoRecordingAndTranscription";
 const RECORD_OFF: &str = "Off";
+const COPILOT: &str = "CopilotMode";
+const FACILITATOR: &str = "IsGroupCopilotEnabled";
+pub const COPILOT_CHOICES: [(&str, &str); 3] = [
+    ("Enabled", "Only during the meeting"),
+    ("EnabledWithTranscript", "During and after the meeting"),
+    ("Disabled", "Off"),
+];
 const LIST: &str = "List";
 const BOOLEAN: &str = "Boolean";
 const BIT_MASK: &str = "BitMask";
@@ -56,6 +63,9 @@ pub struct MeetingOptions {
     pub reactions: bool,
     pub record_automatically: bool,
     record_mode: String,
+    pub copilot_mode: Option<String>,
+    pub copilot_choices: Vec<(&'static str, &'static str)>,
+    facilitator_allowed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,7 +108,31 @@ impl MeetingOptions {
         };
         let restrictions = text(RESTRICTIONS).unwrap_or_default();
         let record_mode = text(AUTO_RECORD).unwrap_or_else(|| RECORD_OFF.to_owned());
+        let editable = |name: &str, kind: &str| {
+            options
+                .iter()
+                .find(|o| {
+                    o["name"] == name
+                        && o["type"] == kind
+                        && o["isLocked"] != true
+                        && o["isDisabled"] != true
+                })
+                .and_then(|o| o["values"].as_array())
+        };
+        let copilot_mode =
+            text(COPILOT).filter(|mode| COPILOT_CHOICES.iter().any(|(wire, _)| wire == mode));
+        let copilot_choices = COPILOT_CHOICES
+            .into_iter()
+            .filter(|(wire, _)| {
+                editable(COPILOT, LIST).is_some_and(|values| values.iter().any(|v| v == *wire))
+            })
+            .collect();
+        let facilitator_allowed = editable(FACILITATOR, BOOLEAN)
+            .is_some_and(|values| values.contains(&Value::Bool(true)));
         Some(MeetingOptions {
+            copilot_mode,
+            copilot_choices,
+            facilitator_allowed,
             bypass_lobby: text(AUTO_ADMITTED)?,
             presenters: text(PRESENTER)?,
             attendee_mic: !restrictions.contains("DisableAudio"),
@@ -108,6 +142,14 @@ impl MeetingOptions {
             record_automatically: record_mode == RECORD_ON,
             record_mode,
         })
+    }
+
+    pub fn can_start_facilitator(&self) -> bool {
+        self.facilitator_allowed
+            && matches!(
+                self.copilot_mode.as_deref(),
+                Some("Enabled" | "EnabledWithTranscript")
+            )
     }
 
     pub fn changes(&self, edited: &MeetingOptions) -> Vec<OptionWrite> {
@@ -121,6 +163,11 @@ impl MeetingOptions {
                 });
             }
         };
+        if let (Some(before), Some(after)) = (&self.copilot_mode, &edited.copilot_mode)
+            && self.copilot_choices.iter().any(|(wire, _)| wire == after)
+        {
+            list(COPILOT, before, after);
+        }
         list(AUTO_ADMITTED, &self.bypass_lobby, &edited.bypass_lobby);
         list(PRESENTER, &self.presenters, &edited.presenters);
         list(MEETING_CHAT, &self.meeting_chat, &edited.meeting_chat);
@@ -290,6 +337,41 @@ mod tests {
         assert!(!options.record_automatically);
         assert_eq!(options.record_mode(), "AutoTranscriptionOnly");
         assert!(MeetingOptions::from_response(&json!({"options": []})).is_none());
+    }
+
+    #[test]
+    fn meeting_ai_respects_policy_and_leaves_recording_untouched() {
+        let mut body = response();
+        let rows = body["options"].as_array_mut().unwrap();
+        rows.push(json!({"name":COPILOT,"type":LIST,"values":["Enabled","Disabled"],"currentValue":"Enabled"}));
+        rows.push(
+            json!({"name":FACILITATOR,"type":BOOLEAN,"values":[true,false],"currentValue":false}),
+        );
+        let before = MeetingOptions::from_response(&body).unwrap();
+        assert!(before.can_start_facilitator());
+        let mut edit = before.clone();
+        edit.copilot_mode = Some("EnabledWithTranscript".into());
+        assert!(before.changes(&edit).is_empty());
+        edit.copilot_mode = Some("Disabled".into());
+        assert!(!edit.can_start_facilitator());
+        assert_eq!(
+            before.changes(&edit),
+            vec![OptionWrite {
+                name: COPILOT,
+                kind: LIST,
+                value: json!("Disabled")
+            }]
+        );
+        body["options"][6]["isLocked"] = json!(true);
+        body["options"][7]["isDisabled"] = json!(true);
+        let locked = MeetingOptions::from_response(&body).unwrap();
+        assert!(!locked.can_start_facilitator());
+        assert!(locked.changes(&edit).is_empty());
+        assert!(
+            !MeetingOptions::from_response(&response())
+                .unwrap()
+                .can_start_facilitator()
+        );
     }
 
     #[test]

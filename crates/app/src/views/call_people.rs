@@ -603,14 +603,15 @@ fn choice_label(choices: &[(&str, &str)], value: &str) -> String {
 fn choice_dropdown(
     id: &'static str,
     app: &Entity<AppState>,
-    choices: &'static [(&'static str, &'static str)],
+    choices: &[(&'static str, &'static str)],
     current: &str,
     edit: fn(&mut MeetingOptions, &str),
 ) -> AnyElement {
     let app = app.clone();
     let current = current.to_owned();
+    let choices = choices.to_vec();
     Button::new(id)
-        .label(choice_label(choices, &current))
+        .label(choice_label(&choices, &current))
         .icon(IconName::ChevronDown)
         .ghost()
         .h(px(FIELD_HEIGHT))
@@ -619,11 +620,11 @@ fn choice_dropdown(
             if !choices.iter().any(|(wire, _)| *wire == current) {
                 popup = popup.item(PopupMenuItem::new(current.clone()).checked(true));
             }
-            for (wire, label) in choices {
+            for &(wire, label) in &choices {
                 let app = app.clone();
                 popup = popup.item(
                     PopupMenuItem::new(choice_text(label))
-                        .checked(*wire == current)
+                        .checked(wire == current)
                         .on_click(move |_, _, cx| {
                             app.update(cx, |state, cx| {
                                 state.edit_meeting_options(|options| edit(options, wire), cx)
@@ -735,10 +736,106 @@ fn options_fields(app: &Entity<AppState>, options: &MeetingOptions) -> Div {
         ))
 }
 
-fn dialog_body(app: &Entity<AppState>, dialog: &OptionsDialog) -> Div {
-    let body = v_flex().w_full().gap(px(12.));
+fn ai_fields(
+    app: &Entity<AppState>,
+    options: &MeetingOptions,
+    busy: bool,
+    capability: calling::MeetingCapability,
+) -> Div {
+    let mut fields = v_flex().w_full().gap(px(6.));
+    if let Some(mode) = options.copilot_mode.as_deref() {
+        let control = if options
+            .copilot_choices
+            .iter()
+            .any(|(wire, _)| *wire != mode)
+        {
+            choice_dropdown(
+                "options-copilot",
+                app,
+                &options.copilot_choices,
+                mode,
+                |options, value| options.copilot_mode = Some(value.to_owned()),
+            )
+        } else {
+            div()
+                .text_size(px(13.))
+                .child(choice_label(
+                    &calling::meeting_options::COPILOT_CHOICES,
+                    mode,
+                ))
+                .into_any_element()
+        };
+        fields = fields.child(option_row(tr("calls.options.ai_policy"), control));
+    }
+    if capability.live_notes_active() {
+        return fields.child(
+            div()
+                .text_size(px(13.))
+                .child(tr("calls.options.notes_active")),
+        );
+    }
+    let available = options.can_start_facilitator();
+    let hint = if busy {
+        "calls.options.ai_save"
+    } else if !available {
+        "calls.options.ai_unavailable"
+    } else {
+        "calls.options.ai_warning"
+    };
+    let app = app.clone();
+    fields
+        .child(
+            div()
+                .text_size(px(13.))
+                .text_color(theme::text_muted())
+                .child(tr(hint)),
+        )
+        .when(available && !busy, |fields| {
+            fields.child(
+                h_flex().justify_end().child(
+                    Button::new("options-facilitator")
+                        .label(tr(if capability.facilitator_active() {
+                            "calls.options.start_notes"
+                        } else {
+                            "calls.options.start_facilitator"
+                        }))
+                        .on_click(move |_, _, cx| {
+                            app.update(cx, |state, cx| state.set_call_facilitator(true, cx))
+                        }),
+                ),
+            )
+        })
+}
+
+fn dialog_body(
+    app: &Entity<AppState>,
+    dialog: &OptionsDialog,
+    capability: calling::MeetingCapability,
+) -> Div {
+    let body = v_flex()
+        .w_full()
+        .gap(px(12.))
+        .when(capability.facilitator_active(), |body| {
+            let app = app.clone();
+            body.child(
+                h_flex().justify_end().child(
+                    Button::new("options-stop-facilitator")
+                        .label(tr("calls.options.stop_facilitator"))
+                        .on_click(move |_, _, cx| {
+                            app.update(cx, |state, cx| state.set_call_facilitator(false, cx))
+                        }),
+                ),
+            )
+        });
     let body = match &dialog.draft {
-        Some(draft) => body.child(options_fields(app, draft)),
+        Some(draft) => body
+            .child(ai_fields(
+                app,
+                draft,
+                dialog.saving || dialog.can_save(),
+                capability,
+            ))
+            .child(options_fields(app, draft)),
         None if dialog.is_loading() => body.child(
             div()
                 .text_size(px(13.))
@@ -800,6 +897,7 @@ pub fn options_dialog(app: &Entity<AppState>, call: &ActiveCall) -> Option<AnyEl
                 v_flex()
                     .id("options-card")
                     .w(px(DIALOG_WIDTH))
+                    .max_h(relative(0.9))
                     .max_w(relative(1.))
                     .p(px(16.))
                     .gap(px(12.))
@@ -813,7 +911,13 @@ pub fn options_dialog(app: &Entity<AppState>, call: &ActiveCall) -> Option<AnyEl
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(tr("calls.options.title")),
                     )
-                    .child(dialog_body(app, dialog))
+                    .child(
+                        div()
+                            .id("options-scroll")
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(dialog_body(app, dialog, call.model.capability)),
+                    )
                     .child(
                         h_flex()
                             .w_full()

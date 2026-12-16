@@ -202,6 +202,35 @@ pub(super) async fn prepare(
     } else {
         None
     };
+    // An explicitly enabled local preview can warm up while the relay
+    // grant, DNS and audio devices are prepared. Sending still waits for
+    // negotiated media. Cancelling setup drops the local capture.
+    let factory = devices::shared_factory();
+    let mut local_video = LocalVideo::new(
+        &factory,
+        options.video,
+        control.video.clone(),
+        control.updates(),
+    );
+    local_video.set_video_quality(control.initial_video_quality);
+    local_video.attach_timeline(timeline.clone());
+    local_video.attach_commands(control.command_sender());
+    if inner.config.wait_for_background
+        && (options.start_camera || accept_mode == AcceptMode::Video)
+    {
+        let background = control
+            .take_background()?
+            .unwrap_or(BackgroundChoice::Pending);
+        apply_background(background, &local_video, control, timeline);
+    }
+    let mut camera_choice = options.camera.clone();
+    if options.start_camera {
+        match local_video.preview_camera(&camera_choice) {
+            Ok(()) => control.send(CallUpdate::Camera(true)),
+            Err(error) => timeline.record("camera preview failed", error.to_string()),
+        }
+    }
+
     let (grant, selection) = control
         .until_hangup(async {
             tokio::join!(
@@ -218,7 +247,6 @@ pub(super) async fn prepare(
         format!("relay grant, expires in {} s", grant.expires_in_seconds),
     );
 
-    let factory = devices::shared_factory();
     let mut input = options.input.clone();
     let mut output = options.output.clone();
     let audio = AudioSetup::start(&factory, options.audio, options.tone_hz, &input, &output);
@@ -272,29 +300,6 @@ pub(super) async fn prepare(
     let mut mic_settings = options.mic;
     let mut track = audio.device_track(mic_settings).clone();
     live.audio = Some(audio);
-    let mut local_video = LocalVideo::new(
-        &factory,
-        options.video,
-        control.video.clone(),
-        control.updates(),
-    );
-    local_video.attach_timeline(timeline.clone());
-    local_video.attach_commands(control.command_sender());
-    if inner.config.wait_for_background
-        && (options.start_camera || accept_mode == AcceptMode::Video)
-    {
-        let background = control
-            .take_background()?
-            .unwrap_or(BackgroundChoice::Pending);
-        apply_background(background, &local_video, control, timeline);
-    }
-    let mut camera_choice = options.camera.clone();
-    if options.start_camera {
-        match local_video.preview_camera(&camera_choice) {
-            Ok(()) => control.send(CallUpdate::Camera(true)),
-            Err(error) => timeline.record("camera preview failed", error.to_string()),
-        }
-    }
     let mut media_description_request = 1u32;
 
     let wants_data_channel =

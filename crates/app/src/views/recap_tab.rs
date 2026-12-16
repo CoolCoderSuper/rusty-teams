@@ -60,8 +60,11 @@ pub enum RecapCommand {
 pub type RecapRun = Rc<dyn Fn(RecapCommand, &mut Window, &mut App)>;
 
 pub struct RecapView<'a> {
+    pub thumbnail: Option<std::path::PathBuf>,
     pub occurrences: &'a [Occurrence],
     pub selected: usize,
+    pub transcript_first: bool,
+    pub pending: Option<Load<()>>,
     pub details: &'a Load<RecordingDetails>,
     pub transcript: &'a Load<Vec<TranscriptTurn>>,
     pub attendance: &'a Load<Attendance>,
@@ -169,7 +172,13 @@ fn picker(view: &RecapView, offset: FixedOffset, today: NaiveDate, run: &RecapRu
         )
 }
 
-fn recording_card(details: &RecordingDetails) -> Div {
+fn recording_card(
+    thumbnail: Option<std::path::PathBuf>,
+    details: &RecordingDetails,
+    run: &RecapRun,
+    key: SharedString,
+) -> Stateful<Div> {
+    let play = run.clone();
     let labels = h_flex()
         .absolute()
         .left(px(12.))
@@ -190,7 +199,11 @@ fn recording_card(details: &RecordingDetails) -> Div {
             row.child(div().child(tr("recap.audio_only")))
         });
     div()
+        .id("recap-play-preview")
+        .cursor_pointer()
+        .on_click(move |_, window, cx| play(RecapCommand::Play, window, cx))
         .relative()
+        .max_w_full()
         .w(px(CARD_WIDTH))
         .h(px(CARD_HEIGHT))
         .flex_none()
@@ -199,6 +212,22 @@ fn recording_card(details: &RecordingDetails) -> Div {
         .justify_center()
         .rounded(px(CARD_RADIUS))
         .bg(hsla(0., 0., 0.07, 1.))
+        .overflow_hidden()
+        .when_some(thumbnail, |tile, path| {
+            tile.child(
+                img(crate::views::image_memory::bounded(path))
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(gpui_kit::black().opacity(0.32)),
+            )
+        })
         .child(
             div()
                 .size(px(PLAY_SIZE))
@@ -210,12 +239,18 @@ fn recording_card(details: &RecordingDetails) -> Div {
                 .child(icon(IconName::Play, PLAY_GLYPH, gpui_kit::white())),
         )
         .child(labels)
+        .child(crate::inline_video::slot(key))
+}
+
+pub(super) fn player_key(occurrence: &Occurrence) -> SharedString {
+    format!("recap-player-{}", occurrence.message_id).into()
 }
 
 fn recording_section(view: &RecapView, run: &RecapRun) -> Div {
     let body = match view.details {
         Load::Loading => muted(tr("recap.loading_recording")).into_any_element(),
         Load::Failed(reason) => failure(
+            "recap-recording-retry",
             tr_with("recap.recording_unavailable", &[("reason", &reason)]),
             run,
         ),
@@ -236,7 +271,13 @@ fn recording_section(view: &RecapView, run: &RecapRun) -> Div {
             h_flex()
                 .gap(px(16.))
                 .items_start()
-                .child(recording_card(details))
+                .flex_wrap()
+                .child(recording_card(
+                    view.thumbnail.clone(),
+                    details,
+                    run,
+                    player_key(&view.occurrences[view.selected]),
+                ))
                 .child(
                     v_flex()
                         .gap(px(8.))
@@ -275,14 +316,14 @@ fn recording_section(view: &RecapView, run: &RecapRun) -> Div {
     section(tr("recap.recording")).child(body)
 }
 
-fn failure(reason: String, run: &RecapRun) -> AnyElement {
+fn failure(id: &'static str, reason: String, run: &RecapRun) -> AnyElement {
     let run = run.clone();
     h_flex()
         .gap(px(8.))
         .items_center()
         .child(muted(reason))
         .child(
-            Button::new("recap-retry")
+            Button::new(id)
                 .ghost()
                 .compact()
                 .label(tr("common.retry"))
@@ -354,16 +395,25 @@ fn transcript_section(view: &RecapView, run: &RecapRun) -> Div {
             view.vtt_state,
             run,
         ))
-        .child(download_action(
-            "recap-docx",
-            tr("recap.download_docx"),
-            RecapDownload::Transcript(TranscriptFormat::Docx),
-            view.docx_state,
-            run,
-        ));
+        .when(
+            !view
+                .details
+                .ready()
+                .is_some_and(|d| d.ams_transcript.is_some()),
+            |downloads| {
+                downloads.child(download_action(
+                    "recap-docx",
+                    tr("recap.download_docx"),
+                    RecapDownload::Transcript(TranscriptFormat::Docx),
+                    view.docx_state,
+                    run,
+                ))
+            },
+        );
     let body = match view.transcript {
         Load::Loading => muted(tr("recap.loading_transcript")).into_any_element(),
         Load::Failed(reason) => failure(
+            "recap-transcript-retry",
             tr_with("recap.transcript_unavailable", &[("reason", &reason)]),
             run,
         ),
@@ -402,7 +452,14 @@ fn transcript_section(view: &RecapView, run: &RecapRun) -> Div {
                 .into_any_element()
         }
     };
-    section(tr("recap.transcript")).child(downloads).child(body)
+    section(tr("recap.transcript"))
+        .when(
+            view.details
+                .ready()
+                .is_some_and(|d| d.transcript_id.is_some() || d.ams_transcript.is_some()),
+            |section| section.child(downloads),
+        )
+        .child(body)
 }
 
 fn attendance_row(record: &AttendanceRecord, offset: FixedOffset) -> Div {
@@ -491,7 +548,7 @@ fn files_section(view: &RecapView) -> Option<Div> {
 pub fn render_recap(view: RecapView, run: &RecapRun) -> AnyElement {
     let now_local = Local::now();
     let (offset, today) = (now_local.offset().fix(), now_local.date_naive());
-    let body = if view.occurrences.is_empty() && view.files.is_empty() {
+    let body = if view.pending.is_none() && view.occurrences.is_empty() && view.files.is_empty() {
         div()
             .w_full()
             .flex_1()
@@ -511,21 +568,46 @@ pub fn render_recap(view: RecapView, run: &RecapRun) -> AnyElement {
             .overflow_y_scrollbar()
             .py(px(16.))
             .gap(px(SECTION_GAP))
-            .when(!view.occurrences.is_empty(), |column| {
+            .when_some(view.pending.as_ref(), |column, pending| {
+                let status = match pending {
+                    Load::Ready(()) => muted(tr("calls.options.saving")).into_any_element(),
+                    Load::Loading => muted(tr("recap.loading_recording")).into_any_element(),
+                    Load::Failed(reason) => failure("recap-list-retry", reason.clone(), run),
+                };
                 column.child(
-                    v_flex()
-                        .w_full()
-                        .flex_none()
+                    div()
                         .px(px(SIDE_PADDING))
-                        .gap(px(SECTION_GAP))
-                        .child(picker(&view, offset, today, run))
-                        .when(shows_recording(view.details), |column| {
-                            column.child(recording_section(&view, run))
-                        })
-                        .child(transcript_section(&view, run))
-                        .child(attendance_section(&view, offset)),
+                        .child(section(tr("recap.recording")).child(status)),
                 )
             })
+            .when(
+                view.pending.is_none() && !view.occurrences.is_empty(),
+                |column| {
+                    column.child(
+                        v_flex()
+                            .w_full()
+                            .flex_none()
+                            .px(px(SIDE_PADDING))
+                            .gap(px(SECTION_GAP))
+                            .child(picker(&view, offset, today, run))
+                            .when(view.transcript_first, |column| {
+                                column.child(transcript_section(&view, run))
+                            })
+                            .when(
+                                shows_recording(view.details)
+                                    && view
+                                        .occurrences
+                                        .get(view.selected)
+                                        .is_some_and(|o| !o.recording_url.is_empty()),
+                                |column| column.child(recording_section(&view, run)),
+                            )
+                            .when(!view.transcript_first, |column| {
+                                column.child(transcript_section(&view, run))
+                            })
+                            .child(attendance_section(&view, offset)),
+                    )
+                },
+            )
             .children(files_section(&view))
             .into_any_element()
     };

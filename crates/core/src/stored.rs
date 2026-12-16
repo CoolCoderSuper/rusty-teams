@@ -21,6 +21,7 @@ const LINK_UNFURL_APP_ID: &str = "4623DD0C-D55C-4C95-9290-AD31619B577A";
 const LINK_UNFURL_CARD_PREFIX: &str = "app-preview-card";
 pub(crate) const LOOP_CARD_TYPE: &str = "application/vnd.microsoft.card.fluidEmbedCard";
 const LOOP_CARD_NAME: &str = "Loop component";
+const LOOP_LINK_TYPE: &str = "schema.skype.com/FluidAutoEmbedLink";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentInfo {
@@ -620,10 +621,67 @@ impl FileCard {
     }
 }
 
-/// File attachments (`reference` type) with a name and a URL. `size` is rarely known; Graph does not send it for these.
+// Teams chat can send a Loop component entirely in the HTML, with no Graph attachment.
+fn inline_loop_links(fragment: &Html) -> impl Iterator<Item = (ElementRef<'_>, &str)> {
+    fragment.root_element().descendants().filter_map(|node| {
+        let link = ElementRef::wrap(node)?;
+        if link.value().name() != "a" {
+            return None;
+        }
+        let itemtype = link.attr("itemtype")?;
+        if itemtype
+            .strip_prefix("http://")
+            .or_else(|| itemtype.strip_prefix("https://"))
+            != Some(LOOP_LINK_TYPE)
+            || link
+                .ancestors()
+                .filter_map(ElementRef::wrap)
+                .any(|ancestor| {
+                    ancestor
+                        .attr("itemtype")
+                        .is_some_and(|t| t.contains(REPLY_ITEMTYPE))
+                })
+        {
+            return None;
+        }
+        let href = link.attr("href")?.trim();
+        let url = url::Url::parse(href).ok()?;
+        let host = url.domain()?;
+        (url.scheme() == "https"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.port().is_none()
+            && (host.ends_with(".sharepoint.com")
+                || matches!(host, "loop.cloud.microsoft" | "loop.microsoft.com")))
+        .then_some((link, href))
+    })
+}
+
+// Only remove the anchor from the displayed message. Copying still includes its text.
+fn without_inline_loops(html: String) -> String {
+    if !html.contains(LOOP_LINK_TYPE) {
+        return html;
+    }
+    let mut fragment = Html::parse_fragment(&html);
+    let ids: Vec<_> = inline_loop_links(&fragment)
+        .map(|(link, _)| link.id())
+        .collect();
+    if ids.is_empty() {
+        return html;
+    }
+    for id in ids {
+        if let Some(mut node) = fragment.tree.get_mut(id) {
+            node.detach();
+        }
+    }
+    fragment.root_element().inner_html()
+}
+
+/// File references and Loop components, including components embedded in chat HTML.
 pub fn files(record: &MessageRecord) -> Vec<FileCard> {
     let all = attachments(record);
-    all.iter()
+    let mut cards: Vec<_> = all
+        .iter()
         .filter(|attachment| attachment.is_file())
         .map(|attachment| FileCard {
             kind: attachment.file_kind(),
@@ -632,19 +690,52 @@ pub fn files(record: &MessageRecord) -> Vec<FileCard> {
             size: attachment.size,
             open_url: attachment.url.clone().unwrap_or_default(),
         })
-        .chain(all.iter().filter_map(|attachment| {
-            Some(FileCard {
-                open_url: attachment.loop_component_url()?,
-                kind: FileKind::Loop,
-                name: attachment
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| LOOP_CARD_NAME.to_owned()),
-                content_type: attachment.content_type.clone(),
-                size: None,
-            })
-        }))
-        .collect()
+        .collect();
+    for attachment in &all {
+        if let Some(href) = attachment.loop_component_url() {
+            add_loop_card(
+                &mut cards,
+                &href,
+                attachment.name.as_deref().unwrap_or_default(),
+            );
+        }
+    }
+    if !record.deleted && record.body_html.contains(LOOP_LINK_TYPE) {
+        let fragment = Html::parse_fragment(&record.body_html);
+        for (link, href) in inline_loop_links(&fragment) {
+            let label = link.text().collect::<String>();
+            let title = link
+                .attr("title")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(label.trim());
+            add_loop_card(&mut cards, href, title);
+        }
+    }
+    cards
+}
+
+fn add_loop_card(cards: &mut Vec<FileCard>, href: &str, title: &str) {
+    let name = if title.is_empty() || title == href {
+        LOOP_CARD_NAME
+    } else {
+        title
+    };
+    if let Some(card) = cards.iter_mut().find(|card| card.open_url == href) {
+        card.kind = FileKind::Loop;
+        card.content_type = Some(LOOP_CARD_TYPE.to_owned());
+        if card.name.is_empty() || card.name == LOOP_CARD_NAME || card.name == href {
+            card.name = name.to_owned();
+        }
+        return;
+    }
+    cards.push(FileCard {
+        name: name.to_owned(),
+        kind: FileKind::Loop,
+        content_type: Some(LOOP_CARD_TYPE.to_owned()),
+        size: None,
+        open_url: href.to_owned(),
+    });
 }
 
 /// Text for the clipboard: body and card text, mentions as `@name`, no markup.
@@ -848,7 +939,7 @@ pub fn linked_message_spans_with(
     let infos = mentions(record);
     let html = inline_forwards(
         record,
-        with_inline_quotes(record, quoted_text),
+        without_inline_loops(with_inline_quotes(record, quoted_text)),
         forward_header,
     );
     let mut spans = html_to_spans(&html);
@@ -1676,6 +1767,48 @@ mod tests {
             ),
             ("Loop component", FileKind::Loop, "https://x/loop.fluid")
         );
+    }
+
+    #[test]
+    fn inline_loop_is_a_single_card_and_keeps_the_rest_of_the_message() {
+        let link = r#"<a href="https://example.sharepoint.com/:fl:/g/personal/test?a=1&amp;b=2" itemid="a" itemtype="http://schema.skype.com/FluidAutoEmbedLink">Meeting <b>notes</b></a>"#;
+        let html = format!(
+            r#"<p>Intro</p>{link}{link}<a href="https://example.sharepoint.com/:fl:/g/personal/test?a=1&amp;b=2">ordinary link</a>"#
+        );
+        let message = record(&html, "[]");
+        let cards = files(&message);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].kind, FileKind::Loop);
+        assert_eq!(cards[0].name, "Meeting notes");
+        assert_eq!(
+            cards[0].open_url,
+            "https://example.sharepoint.com/:fl:/g/personal/test?a=1&b=2"
+        );
+        let mut displayed = String::new();
+        push_plain(&mut displayed, &linked_message_spans(&message));
+        assert!(displayed.contains("Intro"));
+        assert!(displayed.contains("ordinary link"));
+        assert!(!displayed.contains("Meeting notes"));
+        assert!(copy_text(&message).contains("Meeting notes"));
+    }
+
+    #[test]
+    fn inline_loop_and_graph_card_share_a_single_title_and_url() {
+        let html = r#"<a href="https://example.sharepoint.com/:fl:/notes" itemtype="https://schema.skype.com/FluidAutoEmbedLink" title="Notes"></a>"#;
+        let json = r#"[{"content_type":"reference","url":"https://example.sharepoint.com/:fl:/notes"},{"content_type":"application/vnd.microsoft.card.fluidEmbedCard","url":"https://example.sharepoint.com/:fl:/notes"}]"#;
+        let cards = files(&record(html, json));
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].name, "Notes");
+    }
+
+    #[test]
+    fn ordinary_quoted_and_untrusted_links_are_not_embeds() {
+        let html = r#"<a href="https://example.sharepoint.com/:fl:/notes">Plain</a>
+            <blockquote itemtype="http://schema.skype.com/Reply"><a href="https://example.sharepoint.com/:fl:/notes" itemtype="http://schema.skype.com/FluidAutoEmbedLink">Quoted</a></blockquote>
+            <a href="https://example.sharepoint.com.evil.example/notes" itemtype="http://schema.skype.com/FluidAutoEmbedLink">External</a>
+            <a href="http://example.sharepoint.com/notes" itemtype="http://schema.skype.com/FluidAutoEmbedLink">Insecure</a>"#;
+        assert!(files(&record(html, "[]")).is_empty());
+        assert_eq!(without_inline_loops(html.to_owned()), html);
     }
 
     #[test]

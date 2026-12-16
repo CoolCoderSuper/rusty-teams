@@ -101,9 +101,13 @@ async fn apply(
     cx: &mut AsyncApp,
 ) {
     match effect {
+        Effect::Close => handle.close(),
         Effect::Resize { width, height } => handle.resize(width, height),
         Effect::OpenLink(link) => {
             cx.update(|cx| app_base::open_link::open_url(cx, &link));
+        }
+        Effect::Submit(_) if dialog.bot_id.is_empty() && !dialog.app_id.is_empty() => {
+            handle.close();
         }
         Effect::Submit(result) => {
             let scope = dialog.scope.clone();

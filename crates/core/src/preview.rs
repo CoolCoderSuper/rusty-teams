@@ -24,10 +24,12 @@ pub const LOOP_PREVIEW: &str = "Loop component";
 pub const RECORDING_STARTED_PREVIEW: &str = "Recording has started";
 pub const RECORDING_STOPPED_PREVIEW: &str = "Recording has stopped";
 pub const RECORDING_READY_PREVIEW: &str = "Recording is ready";
+pub const RECORDING_FAILED_PREVIEW: &str = "Recording failed";
 pub const TRANSCRIPT_PREVIEW: &str = "Transcript is available";
 pub const USER_ADDED_PREVIEW: &str = "User added";
 pub const USER_JOINED_PREVIEW: &str = "User joined";
-const EVENT_PREVIEWS: [&str; 6] = [
+const EVENT_PREVIEWS: [&str; 7] = [
+    RECORDING_FAILED_PREVIEW,
     RECORDING_STARTED_PREVIEW,
     RECORDING_STOPPED_PREVIEW,
     RECORDING_READY_PREVIEW,
@@ -197,6 +199,7 @@ fn system_event_preview(detail: &Value) -> Option<&'static str> {
             "initial" => Some(RECORDING_STARTED_PREVIEW),
             "chunkFinished" => Some(RECORDING_STOPPED_PREVIEW),
             "success" => Some(RECORDING_READY_PREVIEW),
+            "failure" | "failed" | "error" => Some(RECORDING_FAILED_PREVIEW),
             _ => None,
         },
         TRANSCRIPT_TYPE => Some(TRANSCRIPT_PREVIEW),
@@ -212,6 +215,7 @@ fn call_phase_preview(phase: CallPhase) -> Option<&'static str> {
         CallPhase::RecordingStarted => Some(RECORDING_STARTED_PREVIEW),
         CallPhase::RecordingStopped => Some(RECORDING_STOPPED_PREVIEW),
         CallPhase::RecordingSaved => Some(RECORDING_READY_PREVIEW),
+        CallPhase::RecordingFailed => Some(RECORDING_FAILED_PREVIEW),
         CallPhase::TranscriptStarted => Some(TRANSCRIPT_PREVIEW),
         CallPhase::Started | CallPhase::Ended => None,
     }
@@ -595,6 +599,15 @@ mod tests {
         assert_eq!(ready.text.as_deref(), Some(RECORDING_READY_PREVIEW));
         assert!(ready.system && !ready.call);
         assert_eq!(ready.sender_name, None);
+        let failed = event(serde_json::json!({
+            "@odata.type": RECORDING_TYPE,
+            "callRecordingStatus": "failure",
+        }));
+        assert_eq!(failed.text.as_deref(), Some(RECORDING_FAILED_PREVIEW));
+        assert_eq!(
+            call_phase_preview(CallPhase::RecordingFailed),
+            failed.text.as_deref()
+        );
         let started = event(serde_json::json!({
             "@odata.type": RECORDING_TYPE,
             "callRecordingStatus": "initial",

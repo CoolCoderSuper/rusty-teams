@@ -212,6 +212,10 @@ pub struct TrayItem {
     pub name: String,
     pub size: u64,
     pub kind: ItemKind,
+    // Never put a cloud original in DoneFile.uploaded: discarding a draft deletes owned uploads.
+    cloud_source: Option<UploadedFile>,
+    sharing_cloud: bool,
+    notice: Option<String>,
 }
 
 impl ItemKind {
@@ -223,6 +227,9 @@ impl ItemKind {
 
 impl TrayItem {
     fn blocks_send(&self) -> bool {
+        if self.sharing_cloud {
+            return true;
+        }
         match &self.kind {
             ItemKind::Reading => true,
             ItemKind::Image { .. } | ItemKind::Remote(_) => false,
@@ -328,7 +335,9 @@ impl AttachmentTray {
     }
 
     pub fn notice(&self) -> Option<&str> {
-        self.notice.as_deref()
+        self.notice
+            .as_deref()
+            .or_else(|| self.items.iter().find_map(|item| item.notice.as_deref()))
     }
 
     pub fn blocks_send(&self) -> bool {
@@ -342,23 +351,30 @@ impl AttachmentTray {
             name,
             size,
             kind,
+            cloud_source: None,
+            sharing_cloud: false,
+            notice: None,
         });
         self.next_id
     }
 
-    /// A file already in the cloud goes out by reference; it was never uploaded, so removing it deletes nothing.
-    pub fn add_cloud_file(
+    pub fn finish_cloud_file(
         &mut self,
-        name: String,
+        id: u64,
         size: u64,
+        source: Option<UploadedFile>,
         reference: FileReference,
-    ) -> Option<u64> {
-        self.notice = None;
-        if self.items.len() >= MAX_ATTACHMENTS {
-            self.notice = Some(limit_notice(1));
-            return None;
-        }
-        let kind = ItemKind::File {
+    ) {
+        let Some(item) = self
+            .items
+            .iter_mut()
+            .find(|item| item.id == id && matches!(item.kind, ItemKind::Reading))
+        else {
+            return;
+        };
+        item.size = size;
+        item.cloud_source = source;
+        item.kind = ItemKind::File {
             bytes: Arc::new(Vec::new()),
             upload: UploadState::Done(DoneFile {
                 reference,
@@ -366,11 +382,55 @@ impl AttachmentTray {
             }),
             sent_as_file: false,
         };
-        Some(self.push(name, size, kind))
     }
 
-    pub fn set_notice(&mut self, notice: String) {
-        self.notice = Some(notice);
+    /// Resolve one grant at a time so removing a file or changing chats stops further grants.
+    pub fn begin_cloud_share(&mut self) -> Option<(u64, UploadedFile)> {
+        if self.blocks_send() {
+            return None;
+        }
+        let item = self
+            .items
+            .iter_mut()
+            .find(|item| item.cloud_source.is_some())?;
+        let file = item.cloud_source.clone()?;
+        self.notice = None;
+        item.sharing_cloud = true;
+        item.notice = None;
+        Some((item.id, file))
+    }
+
+    /// A denial requires another Send after the warning. Other errors retry the grant.
+    pub fn finish_cloud_share(
+        &mut self,
+        id: u64,
+        result: Option<teams_core::CloudAttachment>,
+    ) -> bool {
+        let Some(item) = self
+            .items
+            .iter_mut()
+            .find(|item| item.id == id && item.sharing_cloud)
+        else {
+            return false;
+        };
+        item.sharing_cloud = false;
+        let Some(attachment) = result else {
+            item.notice = Some(tr("attachments.share_failed"));
+            return false;
+        };
+        let ItemKind::File {
+            upload: UploadState::Done(done),
+            ..
+        } = &mut item.kind
+        else {
+            return false;
+        };
+        done.reference = attachment.reference;
+        item.cloud_source = None;
+        item.notice = attachment
+            .sharing_denied
+            .then(|| tr("attachments.not_shared"));
+        !attachment.sharing_denied
     }
 
     /// Items beyond the limit are dropped; the ids returned belong to the first names.
@@ -481,7 +541,8 @@ impl AttachmentTray {
             };
         }
         let not_shared = matches!(result, UploadResult::NotShared(_));
-        if let Some(ItemKind::File { upload, .. }) = self.kind_of_mut(id)
+        if let Some(item) = self.items.iter_mut().find(|item| item.id == id)
+            && let ItemKind::File { upload, .. } = &mut item.kind
             && matches!(upload, UploadState::Uploading(_) | UploadState::Sharing(_))
         {
             *upload = match result {
@@ -490,7 +551,7 @@ impl AttachmentTray {
                 UploadResult::Failed => UploadState::Failed,
             };
             if not_shared {
-                self.notice = Some(tr("attachments.not_shared"));
+                item.notice = Some(tr("attachments.not_shared"));
             }
         }
         None
@@ -918,6 +979,15 @@ pub fn chip_state(item: &TrayItem) -> ChipState {
         progress: None,
         failed: false,
     };
+    if item.notice.is_some() {
+        return ChipState {
+            tone: Tone::Danger,
+            ..muted(tr("attachments.share_failed"))
+        };
+    }
+    if item.sharing_cloud {
+        return muted(tr_with("attachments.uploading", &[("percent", "100")]));
+    }
     match &item.kind {
         ItemKind::Reading => muted(tr("attachments.reading")),
         ItemKind::Image { .. } | ItemKind::Remote(_) => muted(size),
@@ -1378,15 +1448,85 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_cloud_file_is_ready_at_once_and_removing_it_deletes_nothing() {
+    fn a_cloud_file_reserves_a_slot_and_removing_it_deletes_nothing() {
         let mut tray = AttachmentTray::default();
-        let id = tray
-            .add_cloud_file("plan.pdf".into(), 12, reference("plan.pdf"))
-            .unwrap();
+        let id = tray.add_pending(&["plan.pdf".into()])[0];
+        assert!(tray.blocks_send());
+        assert!(tray.begin_cloud_share().is_none());
+        tray.finish_cloud_file(id, 12, Some(sample_upload()), reference("plan.pdf"));
         assert!(!tray.blocks_send());
         assert_eq!(tray.outgoing_files()[0].reference, reference("plan.pdf"));
         assert!(tray.retry(id).is_none());
         assert_eq!(tray.remove(id), None);
+    }
+
+    #[test]
+    fn cloud_selection_is_bounded_and_stale_lookups_cannot_attach() {
+        let mut tray = AttachmentTray::default();
+        let ids = tray.add_pending(&names(MAX_ATTACHMENTS + 2));
+        assert_eq!(ids.len(), MAX_ATTACHMENTS);
+        assert_eq!(tray.notice(), Some(limit_notice(2).as_str()));
+        assert!(tray.clear().is_empty());
+        let next = tray.add_pending(&names(1))[0];
+        tray.finish_cloud_file(ids[0], 12, Some(sample_upload()), reference("old.pdf"));
+        assert!(tray.is_reading(next));
+        assert!(tray.outgoing_files().is_empty());
+    }
+
+    #[test]
+    fn cloud_grants_block_double_send_retry_errors_and_preserve_denial_warnings() {
+        let mut tray = AttachmentTray::default();
+        let ids = tray.add_pending(&names(2));
+        for &id in &ids {
+            tray.finish_cloud_file(id, 12, Some(sample_upload()), reference("plan.pdf"));
+        }
+        assert_eq!(tray.begin_cloud_share(), Some((ids[0], sample_upload())));
+        assert!(tray.blocks_send());
+        assert!(tray.begin_cloud_share().is_none());
+        assert!(!tray.finish_cloud_share(ids[0], None));
+        assert_eq!(tray.begin_cloud_share(), Some((ids[0], sample_upload())));
+        assert!(!tray.finish_cloud_share(
+            ids[0],
+            Some(teams_core::CloudAttachment {
+                reference: reference("plan.pdf"),
+                sharing_denied: true,
+            })
+        ));
+        assert!(!tray.blocks_send());
+        assert_eq!(tray.begin_cloud_share(), Some((ids[1], sample_upload())));
+        assert!(tray.finish_cloud_share(
+            ids[1],
+            Some(teams_core::CloudAttachment {
+                reference: reference("guest.pdf"),
+                sharing_denied: false,
+            })
+        ));
+        assert_eq!(tray.outgoing_files()[1].reference, reference("guest.pdf"));
+        assert!(tray.begin_cloud_share().is_none());
+        assert_eq!(
+            tray.notice(),
+            Some(crate::i18n::tr("attachments.not_shared").as_str())
+        );
+        assert_eq!(tray.remove(ids[0]), None);
+        assert_eq!(tray.notice(), None);
+        assert!(tray.clear().is_empty());
+    }
+
+    #[test]
+    fn cancelled_cloud_share_cannot_submit_a_replacement_draft() {
+        let mut tray = AttachmentTray::default();
+        let id = tray.add_pending(&names(1))[0];
+        tray.finish_cloud_file(id, 12, Some(sample_upload()), reference("plan.pdf"));
+        tray.begin_cloud_share().unwrap();
+        assert_eq!(tray.remove(id), None);
+        assert!(!tray.finish_cloud_share(
+            id,
+            Some(teams_core::CloudAttachment {
+                reference: reference("guest.pdf"),
+                sharing_denied: false,
+            })
+        ));
+        assert!(tray.outgoing_files().is_empty());
     }
 
     #[test]

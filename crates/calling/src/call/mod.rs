@@ -2113,6 +2113,17 @@ mod tests {
         local_video
     }
 
+    #[tokio::test]
+    async fn camera_quality_only_reopens_for_a_different_capture_format() {
+        use crate::video_quality::VideoQuality;
+        let mut video = platform_video_with_default_camera_running();
+        assert!(!video.set_video_quality(VideoQuality::Auto));
+        assert!(!video.set_video_quality(VideoQuality::P720));
+        assert!(video.set_video_quality(VideoQuality::P1080));
+        assert!(!video.set_video_quality(VideoQuality::P1080));
+        assert!(video.set_video_quality(VideoQuality::Auto));
+    }
+
     fn camera(key: &str) -> CameraDevice {
         CameraDevice {
             key: key.into(),

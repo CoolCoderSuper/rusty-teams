@@ -292,6 +292,7 @@ pub struct ConversationView {
     feed_rows_seen: Rc<Cell<usize>>,
     feed_at_top: bool,
     last_channel_post_order: ChannelPostOrder,
+    last_density: teams_core::MessageDensity,
     older_anchor: Option<String>,
     draft: Entity<NewChatDraft>,
     draft_active: bool,
@@ -920,6 +921,7 @@ impl ConversationView {
             }
         });
         let last_channel_post_order = app.read(cx).channel_post_order;
+        let last_density = app.read(cx).account_chat_settings().message_density;
         let mut view = ConversationView {
             app,
             pinned: pinned.is_some(),
@@ -937,6 +939,7 @@ impl ConversationView {
             feed_rows_seen: Rc::new(Cell::new(usize::MAX)),
             feed_at_top: true,
             last_channel_post_order,
+            last_density,
             older_anchor: None,
             draft,
             draft_active: false,
@@ -1146,6 +1149,14 @@ impl ConversationView {
                     self.feed_stash = None;
                 }
                 self.rebuild(order_changed && self.in_feed(), cx);
+                // Density changes the height even when every message is unchanged.
+                let density = self.app.read(cx).account_chat_settings().message_density;
+                if density != self.last_density {
+                    self.last_density = density;
+                    self.scroller.update(cx, |scroller, cx| {
+                        scroller.remeasure_items(0..scroller.item_count(), cx)
+                    });
+                }
             }
             AppEvent::Pins(conversation_id) => self.on_pins_changed(conversation_id, cx),
             AppEvent::Typing => cx.notify(),

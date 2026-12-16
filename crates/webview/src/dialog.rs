@@ -8,6 +8,8 @@ pub const NEW_WINDOW_KIND: &str = "newWindow";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DialogMode {
     Hosted,
+    /// A first-party Teams web page hosting apps, with no native bridge or media grants.
+    TeamsApp,
     Call,
 }
 

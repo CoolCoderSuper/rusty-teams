@@ -31,10 +31,10 @@ use crate::card_state::{ActionPhase, CardScope, CardState};
 use crate::render::{layout_card_blocks, render_blocks};
 use crate::theme;
 
-const CARD_WIDTH: f32 = 480.;
+const CARD_WIDTH: f32 = 450.;
 const CARD_FULL_WIDTH: f32 = 720.;
-const CARD_PADDING: f32 = 12.;
-const CARD_RADIUS: f32 = 10.;
+const CARD_PADDING: f32 = 16.;
+const CARD_RADIUS: f32 = 6.;
 const CARD_BORDER_WIDTH: f32 = 1.;
 const COLUMN_GAP: f32 = 8.;
 const SEPARATOR_PADDING: f32 = 8.;
@@ -342,8 +342,7 @@ fn spacing_pixels(spacing: CardSpacing) -> f32 {
     match spacing {
         CardSpacing::None => 0.,
         CardSpacing::Small => 4.,
-        CardSpacing::Default => 8.,
-        CardSpacing::Medium => 12.,
+        CardSpacing::Default | CardSpacing::Medium => 12.,
         CardSpacing::Large | CardSpacing::Padding => 16.,
         CardSpacing::ExtraLarge => 24.,
     }
@@ -358,15 +357,13 @@ fn element_view(
     match element {
         CardElement::Text(text) => text_view(text, id, context.cx),
         CardElement::Image(image) => aligned_image(image, id, context),
-        CardElement::ImageSet(images) => {
-            h_flex()
-                .flex_wrap()
-                .gap(px(IMAGE_SET_GAP))
-                .children(images.iter().enumerate().map(|(index, image)| {
-                    selectable_image(image, &format!("{id}-{index}"), context)
-                }))
-                .into_any_element()
-        }
+        CardElement::ImageSet(images) => h_flex()
+            .flex_wrap()
+            .gap(px(IMAGE_SET_GAP))
+            .children(images.iter().enumerate().map(|(index, image)| {
+                selectable_image(image, &format!("{id}-{index}"), context, true)
+            }))
+            .into_any_element(),
         CardElement::Columns { columns, layout } => columns_view(columns, layout, id, context),
         CardElement::Container {
             layout,
@@ -633,13 +630,18 @@ fn aligned_image(image: &CardImage, id: &str, context: &CardContext) -> AnyEleme
             HorizontalAlignment::Center => row.justify_center(),
             HorizontalAlignment::Right => row.justify_end(),
         })
-        .child(selectable_image(image, id, context))
+        .child(selectable_image(image, id, context, false))
         .into_any_element()
 }
 
-fn selectable_image(image: &CardImage, id: &str, context: &CardContext) -> AnyElement {
+fn selectable_image(
+    image: &CardImage,
+    id: &str,
+    context: &CardContext,
+    in_set: bool,
+) -> AnyElement {
     selectable(
-        image_view(image, id, context),
+        image_view(image, id, context, in_set),
         image.select_action.as_ref(),
         id,
         true,
@@ -669,7 +671,7 @@ pub(super) fn selectable(
         .cursor_pointer()
         .map(|wrapper| {
             if fit {
-                wrapper.self_start().flex_none()
+                wrapper.self_start().flex_none().max_w_full()
             } else {
                 wrapper.w_full()
             }
@@ -689,12 +691,21 @@ pub(super) fn selectable(
         .into_any_element()
 }
 
-fn image_view(image: &CardImage, id: &str, context: &CardContext) -> AnyElement {
+fn auto_image_width(natural: Option<(u32, u32)>) -> f32 {
+    natural
+        .filter(|&(w, h)| w > 0 && h > 0)
+        .map_or(MEDIUM_IMAGE, |(w, _)| w as f32)
+}
+
+fn image_view(image: &CardImage, id: &str, context: &CardContext, in_set: bool) -> AnyElement {
+    let state = context.cx.global::<AppHandle>().0.read(context.cx);
+    let cached = state.directory.image(&image.url).cloned();
     let width = match (image.width, image.height, named_image_width(image.size)) {
         (Some(width), _, _) => width,
         (None, Some(height), _) => height,
         (None, None, Some(width)) => width,
-        (None, None, None) => MEDIUM_IMAGE,
+        (None, None, None) if in_set || image.person => MEDIUM_IMAGE,
+        (None, None, None) => auto_image_width(cached.as_ref().and_then(|entry| entry.size)),
     }
     .min(CARD_FULL_WIDTH - 2. * CARD_PADDING);
     let height = fixed_image_height(image.height, image.person, width);
@@ -723,8 +734,6 @@ fn image_view(image: &CardImage, id: &str, context: &CardContext) -> AnyElement 
     // failed download (a host the session cannot reach), and for plain http. Its size is known only once
     // decoded and nothing measures the row again then, so it keeps the square box such pictures had
     // before; a bar image wants the engine path.
-    let state = context.cx.global::<AppHandle>().0.read(context.cx);
-    let cached = state.directory.image(&image.url).cloned();
     let engine_loads = is_account_image_url(&image.url)
         || (image.url.starts_with("https://")
             && state.loads_public_images()
@@ -938,7 +947,8 @@ fn actions_view(actions: &[CardAction], id: &str, context: &CardContext) -> Div 
 fn overflow_button(overflow_key: &str, open: bool, context: &CardContext) -> Stateful<Div> {
     let handler = slot_handler(context, overflow_key, usize::from(!open));
     action_frame(overflow_key, theme::border_strong())
-        .text_color(theme::accent_text())
+        .px(px(5.))
+        .text_color(theme::text_strong())
         .cursor_pointer()
         .hover(|button| button.bg(theme::row_hover()))
         .when(open, |button| button.bg(theme::row_hover()))
@@ -1007,16 +1017,27 @@ fn action_button(
             })
             .on_click(|_, _, cx| cx.stop_propagation());
     }
-    let enabled = button.text_color(theme::accent_text());
+    let enabled = if action.positive {
+        button.bg(theme::accent()).text_color(theme::on_accent())
+    } else {
+        button.text_color(theme::accent_text())
+    };
     if phase == Some(ActionPhase::Busy) {
         return enabled
             .opacity(ACTION_BUSY_OPACITY)
             .on_click(|_, _, cx| cx.stop_propagation());
     }
     let hint = failure_reason(&phase).or_else(|| action.tooltip.clone());
+    let positive = action.positive;
     let enabled = enabled
         .cursor_pointer()
-        .hover(|button| button.bg(theme::row_hover()))
+        .hover(move |button| {
+            if positive {
+                button.bg(theme::accent().opacity(0.85))
+            } else {
+                button.bg(theme::row_hover())
+            }
+        })
         .when_some(hint, |button, hint| {
             button.tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
         });
@@ -1039,7 +1060,18 @@ fn click_handler(
     match &action.kind {
         CardActionKind::OpenUrl(url) => {
             let url = url.clone();
-            Some(Rc::new(move |cx| app_base::open_link::open_url(cx, &url)))
+            #[cfg(windows)]
+            let key = action_key.to_owned();
+            Some(Rc::new(move |cx| {
+                #[cfg(windows)]
+                if let Some(link) = app_base::task_dialog::tab::task_link(&url) {
+                    cx.global::<AppHandle>().0.clone().update(cx, |state, cx| {
+                        state.open_card_task(scope.clone(), key.clone(), link, cx)
+                    });
+                    return;
+                }
+                app_base::open_link::open_url(cx, &url)
+            }))
         }
         CardActionKind::Submit(_) | CardActionKind::Execute(_) => {
             let action = action.clone();
@@ -1138,6 +1170,13 @@ mod image_size_tests {
     use super::fixed_image_height;
 
     #[test]
+    fn auto_images_use_intrinsic_width_for_banners_and_icons() {
+        assert_eq!(super::auto_image_width(Some((800, 240))), 800.);
+        assert_eq!(super::auto_image_width(Some((16, 16))), 16.);
+        assert_eq!(super::auto_image_width(None), super::MEDIUM_IMAGE);
+    }
+
+    #[test]
     fn a_declared_height_wins() {
         assert_eq!(fixed_image_height(Some(8.), false, 456.), Some(8.));
         assert_eq!(fixed_image_height(Some(32.), true, 40.), Some(32.));
@@ -1229,6 +1268,16 @@ mod picture_layout_tests {
 
     fn pixels(size: Size<gpui_kit::Pixels>) -> (f32, f32) {
         (f32::from(size.width), f32::from(size.height))
+    }
+
+    #[gpui_kit::test]
+    fn a_banner_fits_the_standard_card_without_cropping(cx: &mut TestAppContext) {
+        let available = super::CARD_WIDTH - 2. * (super::CARD_PADDING + super::CARD_BORDER_WIDTH);
+        let laid = laid_out(cx, available, (1000, 300), true);
+        let (width, height) = pixels(laid.picture);
+        assert_eq!(width, available);
+        assert!((height - width * 0.3).abs() <= 0.5);
+        assert_eq!(pixels(laid.frame), pixels(laid.picture));
     }
 
     #[gpui_kit::test]

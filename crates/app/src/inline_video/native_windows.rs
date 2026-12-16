@@ -54,30 +54,48 @@ pub struct Native {
 
 impl Native {
     pub fn open(url: &str, window: &Window) -> Option<(Native, UnboundedReceiver<String>)> {
+        let (native, events) = Self::open_inner(url, window, None)?;
+        Some((native, new_windows(events)))
+    }
+
+    pub fn office(
+        launch: app_base::task_dialog::tab::OfficeLaunch,
+        window: &Window,
+    ) -> Option<(Native, UnboundedReceiver<EmbedEvent>)> {
+        Self::open_inner(launch.as_str(), window, None)
+    }
+
+    pub fn app(
+        url: &str,
+        html: webview::AppDocument,
+        window: &Window,
+    ) -> Option<(Native, UnboundedReceiver<EmbedEvent>)> {
+        Self::open_inner(url, window, Some(html))
+    }
+
+    fn open_inner(
+        url: &str,
+        window: &Window,
+        app: Option<webview::AppDocument>,
+    ) -> Option<(Native, UnboundedReceiver<EmbedEvent>)> {
         let parent = platform::native_handle(window)?;
-        let (embed, mut events) = host()?.open(EmbedSpec {
+        let spec = EmbedSpec {
             parent,
             url: url.to_owned(),
             background: theme::background_hex(),
-        })?;
-        let (opened, new_windows) = unbounded_channel();
-        std::thread::spawn(move || {
-            while let Some(event) = events.blocking_recv() {
-                match event {
-                    EmbedEvent::NewWindow(target) => {
-                        let _ = opened.send(target);
-                    }
-                    EmbedEvent::Closed => break,
-                    EmbedEvent::Navigated(_) | EmbedEvent::Loaded => {}
-                }
-            }
-        });
+        };
+        let host = host()?;
+        let (embed, events) = if let Some(html) = app {
+            host.open_app(spec, html)
+        } else {
+            host.open(spec)
+        }?;
         let native = Native {
             embed,
             placed: Cell::new(None),
             cut: RefCell::new(Vec::new()),
         };
-        Some((native, new_windows))
+        Some((native, events))
     }
 
     pub fn place(
@@ -102,4 +120,23 @@ impl Native {
     pub fn close(&self) {
         self.embed.close();
     }
+}
+
+fn new_windows(mut events: UnboundedReceiver<EmbedEvent>) -> UnboundedReceiver<String> {
+    let (opened, new_windows) = unbounded_channel();
+    std::thread::spawn(move || {
+        while let Some(event) = events.blocking_recv() {
+            match event {
+                EmbedEvent::NewWindow(target) => {
+                    let _ = opened.send(target);
+                }
+                EmbedEvent::Closed => break,
+                EmbedEvent::ExternalLink(_)
+                | EmbedEvent::Navigated(_)
+                | EmbedEvent::Loaded
+                | EmbedEvent::TabFailed => {}
+            }
+        }
+    });
+    new_windows
 }

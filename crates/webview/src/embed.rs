@@ -9,6 +9,8 @@ pub struct EmbedSpec {
 pub enum EmbedEvent {
     Navigated(String),
     NewWindow(String),
+    ExternalLink(String),
     Loaded,
+    TabFailed,
     Closed,
 }

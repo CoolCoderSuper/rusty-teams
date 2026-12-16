@@ -13,7 +13,7 @@ use crate::agents::AgentRun;
 use crate::app_state::AppState;
 use crate::data::{account_card_images, public_card_images};
 use crate::forward_selection::block_reason;
-use crate::rows::{Delivery, MessageRow, PostRow, ReactionChip, RecordingCard};
+use crate::rows::{Delivery, MessageRow, PostRow, ReactionChip, RecapCard};
 use crate::scheduled_rows::SCHEDULED_KEY_PREFIX;
 use crate::translation::TranslationLine;
 use crate::views::adaptive_card::{ensure_cards_inputs, request_card_refreshes};
@@ -79,7 +79,7 @@ impl RenderEnv {
                 message
                     .call
                     .as_ref()
-                    .and_then(|call| call.recap.as_ref()?.recording.thumbnail.clone()),
+                    .and_then(|call| call.recap.as_ref()?.recording.as_ref()?.thumbnail.clone()),
             )
             .chain(message.files.iter().filter_map(FileCard::preview))
             .chain(message.banner.as_ref().and_then(AnnouncementBanner::image))
@@ -188,6 +188,20 @@ impl RenderEnv {
         cx: &mut App,
     ) -> RowActions {
         let view = &self.view;
+        if let Some(recording) = message
+            .call
+            .as_ref()
+            .and_then(|c| c.recap.as_ref())
+            .and_then(|card| card.recording.as_ref())
+        {
+            let view = view.clone();
+            let id = recording.message_id.clone();
+            let thread = message.conversation_id.clone();
+            cx.defer(move |cx| {
+                view.update(cx, |this, cx| this.request_visible_recap(&thread, &id, cx))
+                    .ok();
+            });
+        }
         let failed = matches!(message.delivery, Delivery::Failed(_));
         let retry = failed.then(|| {
             let (view, key, handle) = (view.clone(), message.key.clone(), window.window_handle());
@@ -481,20 +495,21 @@ impl RenderEnv {
                 });
             })
         });
-        let open = |recording: &RecordingCard| {
-            let (view, message_id, url) = (
-                self.view.clone(),
-                recording.message_id.clone(),
-                recording.url.clone(),
-            );
+        let open = |card: &RecapCard, transcript: bool| {
+            let view = self.view.clone();
+            let card = card.clone();
             boxed(move |cx| {
                 view.update(cx, |this, cx| {
-                    this.open_recording(&message_id, url.as_deref(), cx)
+                    this.open_recap_card(card.clone(), transcript, cx)
                 })
                 .ok();
             })
         };
-        let recording = call.recap.as_ref().map(|recap| &recap.recording);
+        let card = call.recap.as_ref();
+        let recording = card.and_then(|card| card.recording.as_ref());
+        let play = card
+            .filter(|card| card.recording.is_some())
+            .map(|card| open(card, false));
         let share = recording
             .and_then(|recording| recording.url.clone())
             .map(|url| {
@@ -503,9 +518,11 @@ impl RenderEnv {
         CallActions {
             join,
             recap: RecapActions {
-                view_recap: recording.map(open),
-                open_recording: recording.map(open),
-                transcript: recording.map(open),
+                view_recap: card.map(|card| open(card, false)),
+                open_recording: play,
+                transcript: card
+                    .filter(|card| card.transcript)
+                    .map(|card| open(card, true)),
                 share,
             },
         }

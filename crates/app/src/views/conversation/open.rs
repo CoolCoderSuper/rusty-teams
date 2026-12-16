@@ -49,7 +49,7 @@ impl ConversationView {
         self.restore_subject(None, window, cx);
         self.toolbar_hovered = None;
         self.reset_copilot();
-        crate::inline_video::stop(cx);
+        crate::inline_video::leave_conversation(window, cx);
         self.toolbar_pinned = None;
         self.toolbar_suppressed = None;
         self.context_menu = None;
@@ -899,6 +899,7 @@ impl ConversationView {
             }
         }
         assign_series(&mut rows);
+        self.sync_recap_rows(&rows, cx);
         self.track_appearing(&rows, &appear_scope, appear_live, reset);
         self.apply_rows(rows, reset, cx);
         if self.is_detached() {

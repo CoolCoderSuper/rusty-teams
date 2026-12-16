@@ -237,14 +237,24 @@ After parity. Not counted in the parity score.
 | Find free times and organize meetings | Done | `find_availability` and `create_meeting`, off by default, reviewed on the Calendar page unless review is off |
 | Agent providers and chat runs | Done | Provider catalog in Settings > Agents, runs that answer in the chat, Write with an agent identity in the composer |
 
+## Windows fork
+
+These items are in scope for this fork. The upstream parity score does not include them.
+
+| Feature | State | What still needs work |
+|---|---|---|
+| [Personal apps](https://learn.microsoft.com/en-us/graph/api/userteamwork-list-installedapps?view=graph-rest-1.0) and [app links](https://learn.microsoft.com/en-us/microsoftteams/platform/concepts/build-and-test/deep-link-application) | Partial | Apps uses the Teams app bar and the personal tab order from each installed definition. The Windows pane hosts configured channel content and personal web tabs. Bot apps open existing personal conversations by bot ID. Verified Office UniHost entries use the corresponding Microsoft 365 web launch route in the pane. App SSO requires an exact match between the tab host and installed manifest resource. Starting new bot conversations, some TeamsJS methods, installation, pinning and meeting side panels remain open. |
+| [Recap](https://support.microsoft.com/en-us/teams/meetings/recap-in-microsoft-teams) | Partial | Recorded meetings have a processing state and per-occurrence playback, transcript and file views. Shared meeting notes and intelligent recap remain open. |
+| [Facilitator](https://learn.microsoft.com/en-us/MicrosoftTeams/facilitator-teams) and meeting Copilot | Missing | Check user eligibility and meeting policy. Meeting controls, agent mentions and live notes need end-to-end verification. |
+| [Sharing files](https://support.microsoft.com/en-us/teams/files/share-files-in-microsoft-teams) | Partial | Cloud attachments retain the returned sharing URL and warn on policy denial. Recipient access checks and an editable permission picker are still missing. |
+
 ## Out of scope
 
 | Feature | Why |
 |---|---|
-| Personal apps in the app bar | Outside chat and channels |
-| Copilot in meetings, intelligent recap, AI notes, Facilitator, Interpreter | Needs a Microsoft 365 Copilot licence; left out on purpose |
+| Interpreter | Needs a Microsoft 365 Copilot licence |
 | Teams Premium features (translated captions, watermark, E2EE meetings, templates, branding) | Needs a Teams Premium licence |
 | Phone system: dial pad, park, forwarding, voicemail, delegation, queues | Needs a Teams Phone licence; none on the test account |
-| PowerPoint Live, annotation, polls, Q&A, Whiteboard editing, Live Share, meeting apps | Microsoft-hosted web apps; Whiteboard opens in the browser |
+| PowerPoint Live, annotation, polls, Q&A, Whiteboard editing, Live Share | Microsoft-hosted web apps; Whiteboard opens in the browser |
 | Together mode, speaker coach, avatars | Retired by Microsoft or needs speech analysis |
 | Webinars, town halls | Event hosting, not chat or meetings |

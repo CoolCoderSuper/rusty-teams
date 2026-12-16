@@ -433,8 +433,9 @@ pub(super) async fn on_command(
             select_camera(&mut s.local_video, &s.camera_choice, control).await;
         }
         Some(CallCommand::SetVideoQuality(quality)) => {
-            s.local_video.set_video_quality(quality);
-            if let Err(error) = s.local_video.refresh_camera_capture(&s.camera_choice) {
+            if s.local_video.set_video_quality(quality)
+                && let Err(error) = s.local_video.refresh_camera_capture(&s.camera_choice)
+            {
                 control.send(CallUpdate::Notice(notice_with_detail(
                     CAMERA_RESTART_NOTICE,
                     error,
@@ -1048,6 +1049,26 @@ pub(super) async fn on_command(
                 result,
                 "mute all",
                 MUTE_ALL_FAILED_NOTICE,
+                control,
+                timeline,
+            );
+        }
+        Some(CallCommand::SetFacilitator(start)) => {
+            let result = s
+                .remote
+                .signaling
+                .set_facilitator(
+                    &s.remote.conversation,
+                    &s.remote.participant,
+                    s.capability,
+                    start,
+                )
+                .await;
+            // The meetingCapability update is authoritative, including changes from other clients.
+            report_organizer_result(
+                result,
+                "facilitator",
+                "calls.options.facilitator_failed",
                 control,
                 timeline,
             );

@@ -92,6 +92,43 @@ impl AppState {
         cx.notify();
     }
 
+    pub fn set_call_facilitator(&mut self, start: bool, cx: &mut Context<Self>) {
+        let Some(call) = self
+            .call
+            .as_ref()
+            .filter(|call| call.model.organizes_meeting())
+        else {
+            return;
+        };
+        let capability = call.model.capability;
+        if start {
+            let Some(dialog) = &call.options_dialog else {
+                return;
+            };
+            if capability.live_notes_active()
+                || dialog.saving
+                || !dialog.changes().is_empty()
+                || !dialog
+                    .original
+                    .as_ref()
+                    .is_some_and(|o| o.can_start_facilitator())
+            {
+                return;
+            }
+        } else if !capability.facilitator_active() {
+            return;
+        }
+        // Stopping uses only live signaling. Never discard pending policy edits.
+        let close = call
+            .options_dialog
+            .as_ref()
+            .is_some_and(|dialog| !dialog.saving && !dialog.can_save());
+        self.send_call_command(CallCommand::SetFacilitator(start));
+        if close {
+            self.close_meeting_options(cx);
+        }
+    }
+
     pub fn close_meeting_options(&mut self, cx: &mut Context<Self>) {
         if let Some(call) = self
             .call
@@ -299,6 +336,8 @@ mod tests {
         let option =
             |name: &str, value: serde_json::Value| json!({"name": name, "currentValue": value});
         MeetingOptions::from_response(&json!({"options": [
+            json!({"name":"CopilotMode","type":"List","currentValue":"Enabled","values":["Enabled","Disabled"]}),
+            json!({"name":"IsGroupCopilotEnabled","type":"Boolean","currentValue":false,"values":[true,false]}),
             option("AutoAdmittedUsers", json!("EveryoneInCompany")),
             option("PresenterOption", json!("Everyone")),
             option("AttendeeRestrictions", json!("UnRestricted")),
@@ -330,6 +369,80 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn facilitator_needs_explicit_action_and_saved_policy(cx: &mut TestAppContext) {
+        let (app, mut control) = app_with_meeting(cx, true);
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.open_meeting_options(cx);
+                state.apply_call_update(7, CallUpdate::MeetingOptions(Ok(options())), cx);
+                state
+                    .edit_meeting_options(|draft| draft.copilot_mode = Some("Disabled".into()), cx);
+                state.set_call_facilitator(true, cx);
+                state.edit_meeting_options(|draft| draft.copilot_mode = Some("Enabled".into()), cx);
+            })
+        });
+        assert_eq!(
+            control.try_recv_command(),
+            Some(CallCommand::LoadMeetingOptions)
+        );
+        assert_eq!(control.try_recv_command(), None);
+        cx.update(|cx| app.update(cx, |state, cx| state.set_call_facilitator(true, cx)));
+        assert_eq!(
+            control.try_recv_command(),
+            Some(CallCommand::SetFacilitator(true))
+        );
+        assert_eq!(control.try_recv_command(), None);
+    }
+
+    #[gpui_kit::test]
+    fn facilitator_stop_is_independent_of_policy_and_start_preserves_speech(
+        cx: &mut TestAppContext,
+    ) {
+        let (app, mut control) = app_with_meeting(cx, true);
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.apply_call_update(
+                    7,
+                    CallUpdate::Capability(MeetingCapability {
+                        facilitator_enabled: Some(true),
+                        facilitator_speech: Some(true),
+                        live_notes_enabled: Some(false),
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                state.open_meeting_options(cx);
+                state.apply_call_update(7, CallUpdate::MeetingOptions(Ok(options())), cx);
+                state.set_call_facilitator(true, cx);
+                state.open_meeting_options(cx);
+                state.apply_call_update(
+                    7,
+                    CallUpdate::MeetingOptions(Err("unavailable".into())),
+                    cx,
+                );
+                state.set_call_facilitator(false, cx);
+            })
+        });
+        assert_eq!(
+            control.try_recv_command(),
+            Some(CallCommand::LoadMeetingOptions)
+        );
+        assert_eq!(
+            control.try_recv_command(),
+            Some(CallCommand::SetFacilitator(true))
+        );
+        assert_eq!(
+            control.try_recv_command(),
+            Some(CallCommand::LoadMeetingOptions)
+        );
+        assert_eq!(
+            control.try_recv_command(),
+            Some(CallCommand::SetFacilitator(false))
+        );
+        assert_eq!(control.try_recv_command(), None);
+    }
+
+    #[gpui_kit::test]
     fn organizer_actions_become_commands_and_attendees_send_nothing(cx: &mut TestAppContext) {
         let (attendee, mut attendee_control) = app_with_meeting(cx, false);
         cx.update(|cx| {
@@ -339,6 +452,7 @@ mod tests {
                 state.set_call_attendee_modality("8:orgid:a".into(), Modality::Mic, false, cx);
                 state.set_call_attendee_restrictions(true, false, cx);
                 state.open_meeting_options(cx);
+                state.set_call_facilitator(true, cx);
             })
         });
         assert_eq!(attendee_control.try_recv_command(), None);

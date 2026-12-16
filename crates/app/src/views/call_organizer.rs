@@ -592,6 +592,24 @@ fn meeting_items(
     let (mute_app, captions_app, board_app) = (app.clone(), app.clone(), app.clone());
     let captions_on = model.captions_on();
     if model.organizes_meeting() {
+        let ai_app = app.clone();
+        popup = popup.item(
+            PopupMenuItem::new(tr("calls.options.ai_menu"))
+                .checked(model.capability.facilitator_active())
+                .on_click(move |_, _, cx| {
+                    ai_app.update(cx, |state, cx| state.open_meeting_options(cx))
+                }),
+        );
+        if model.capability.facilitator_active() {
+            let app = app.clone();
+            popup = popup.item(
+                PopupMenuItem::new(tr("calls.options.stop_facilitator")).on_click(
+                    move |_, _, cx| {
+                        app.update(cx, |state, cx| state.set_call_facilitator(false, cx))
+                    },
+                ),
+            );
+        }
         popup = popup.item(
             PopupMenuItem::new(tr("calls.people.mute_all"))
                 .icon(IconName::MicOff)

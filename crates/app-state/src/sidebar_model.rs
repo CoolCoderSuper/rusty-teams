@@ -129,6 +129,7 @@ fn localized_preview(text: &str) -> String {
         core::RECORDING_STARTED_PREVIEW => "sidebar.preview.recording_started",
         core::RECORDING_STOPPED_PREVIEW => "sidebar.preview.recording_stopped",
         core::RECORDING_READY_PREVIEW => "sidebar.preview.recording_ready",
+        core::RECORDING_FAILED_PREVIEW => "state.call.title_recording_failed",
         core::TRANSCRIPT_PREVIEW => "sidebar.preview.transcript",
         core::USER_ADDED_PREVIEW => "sidebar.preview.user_added",
         core::USER_JOINED_PREVIEW => "sidebar.preview.user_joined",

@@ -280,6 +280,15 @@ settings:
   calls:
     ringtones: Dzwonki
 rail:
+  apps: "Aplikacje"
+  teams_web: "Teams w przeglądarce"
+  tab_failed: "Nie udało się załadować karty Teams."
+  use_teams_host: "Użyj hosta Teams"
+  open_website: "Otwórz witrynę aplikacji"
+  app_start_failed: "Nie udało się uruchomić wbudowanej przeglądarki."
+  app_unavailable: "Nie znaleziono zgodnej karty. Otwórz tę aplikację w usłudze Teams w sieci Web."
+  reload_apps: "Odśwież aplikacje"
+  bot_chat_unavailable: "Nie znaleziono istniejącego czatu z tą aplikacją."
   activity: Aktywność
   chat: Czat
   teams: Zespoły
@@ -395,6 +404,10 @@ install:
   up_to_date: Rusty Teams jest aktualny
   update_failed: "Sprawdzanie aktualizacji nie powiodło się: %{detail}"
 calls:
+  recap:
+    speaker_one: "%{count} mówca"
+    speaker_many: "%{count} mówców"
+    no_content: "Nie udostępniono żadnej zawartości"
   notice:
     not_connected: Jeszcze nie połączono z Teams
     call_elsewhere: "Jesteś już w rozmowie w innej organizacji"

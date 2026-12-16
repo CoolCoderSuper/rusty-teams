@@ -410,6 +410,15 @@ settings:
     call_queue: "Anrufe aus der Warteschlange"
     delegate: "Delegierte Anrufe"
 rail:
+  apps: "Apps"
+  teams_web: "Teams im Web"
+  tab_failed: "Der Teams-Tab konnte nicht geladen werden."
+  use_teams_host: "Teams-Host verwenden"
+  open_website: "App-Website öffnen"
+  app_start_failed: "Der eingebettete Browser konnte nicht gestartet werden."
+  app_unavailable: "Kein kompatibler Tab gefunden. Öffne die App in Teams im Web."
+  reload_apps: "Apps aktualisieren"
+  bot_chat_unavailable: "Kein bestehender Chat mit dieser App gefunden."
   activity: Aktivität
   chat: Chat
   teams: Teams
@@ -879,11 +888,23 @@ calls:
   mini:
     back_to_call: "Zurück zum Anruf"
   options:
+    ai_menu: "Copilot und Facilitator"
+    ai_policy: "Copilot und Facilitator zulassen"
+    start_facilitator: "Facilitator starten"
+    start_notes: "Livenotizen starten"
+    notes_active: "Facilitator macht Notizen."
+    stop_facilitator: "Facilitator beenden"
+    ai_warning: "Facilitator teilt KI-Notizen mit den Teilnehmenden und kann die Transkription starten."
+    ai_unavailable: "Facilitator ist mit diesen Einstellungen nicht verfügbar."
+    ai_save: "Vor der Nutzung von Facilitator Änderungen speichern."
+    facilitator_failed: "Teams konnte Facilitator in dieser Besprechung nicht ändern."
     attendee_camera: "Kamera für Teilnehmende zulassen"
     attendee_mic: "Mikrofon für Teilnehmende zulassen"
     bypass_lobby: "Wer den Warteraum umgehen kann"
     chat: "Besprechungschat"
     choice:
+      only_during_the_meeting: "Nur während der Besprechung"
+      during_and_after_the_meeting: "Während und nach der Besprechung"
       everyone: "Alle"
       in_meeting_only: "Nur während der Besprechung"
       off: "Aus"
@@ -959,7 +980,10 @@ calls:
     like: "Gefällt mir"
     surprised: "Überrascht"
   recap:
+    no_content: "Es wurden keine Inhalte geteilt"
     content: "Inhalt"
+    speaker_one: "%{count} Sprecher"
+    speaker_many: "%{count} Sprecher"
     expires_many: "Läuft in %{count} Tagen ab"
     expires_one: "Läuft in 1 Tag ab"
     view: "Zusammenfassung anzeigen"
@@ -1994,6 +2018,8 @@ state:
     title_recording_started: "Die Aufzeichnung wurde gestartet"
     title_recording_stopped: "Aufzeichnung beendet"
     title_recording_ready: "Die Aufzeichnung ist bereit"
+    title_recording_failed: "Aufzeichnung fehlgeschlagen"
+    recording_delayed: "Aufzeichnung noch nicht verfügbar"
     title_transcript_started: "Die Transkription wurde gestartet"
     title_colon: "%{title}:"
     title_period: "%{title}."

@@ -126,6 +126,7 @@ fn recording_detail(content: &str) -> Option<Value> {
         "started" | "initial" => "initial",
         "chunkfinished" => "chunkFinished",
         "success" => "success",
+        "failed" | "failure" | "error" => "failure",
         _ => return None,
     };
     let name = element_attribute(content, "OriginalName", "v")
@@ -136,6 +137,7 @@ fn recording_detail(content: &str) -> Option<Value> {
         "callId": identifier(content, "callId")?,
         "callRecordingStatus": status,
         "callRecordingDisplayName": name,
+        "amsTranscript":crate::recap::ams::transcript_link(content),
         "callRecordingUrl": element_attribute(content, "a", "href").map(unescape),
         "callRecordingDuration": element_attribute(content, "RecordingContent", "duration").and_then(iso_duration),
         "meetingOrganizer": user(element_attribute(content, "MeetingOrganizerId", "value")),
@@ -305,6 +307,14 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_failed_recording_preserves_the_call_identity() {
+        let content = r#"<RecordingStatus status="Failed"/><Identifiers><Id type="callId" value="call-1"/></Identifiers>"#;
+        let detail = recording_detail(content).unwrap();
+        assert_eq!(detail["callRecordingStatus"], "failure");
+        assert_eq!(detail["callId"], "call-1");
+    }
 
     #[test]
     fn a_recording_page_reads_like_a_graph_page() {

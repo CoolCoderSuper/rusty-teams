@@ -280,6 +280,15 @@ settings:
   calls:
     ringtones: Toques
 rail:
+  apps: "Aplicativos"
+  teams_web: "Teams na Web"
+  tab_failed: "Não foi possível carregar a guia do Teams."
+  use_teams_host: "Usar host do Teams"
+  open_website: "Abrir o site do aplicativo"
+  app_start_failed: "Não foi possível iniciar o navegador integrado."
+  app_unavailable: "Nenhuma guia compatível encontrada. Abra o aplicativo no Teams na Web."
+  reload_apps: "Atualizar aplicativos"
+  bot_chat_unavailable: "Não foi possível encontrar uma conversa existente com este aplicativo."
   activity: Atividade
   chat: Chat
   teams: Equipes
@@ -385,6 +394,10 @@ install:
   up_to_date: O Rusty Teams está atualizado
   update_failed: "Falha ao verificar atualizações: %{detail}"
 calls:
+  recap:
+    speaker_one: "%{count} participante que falou"
+    speaker_many: "%{count} participantes que falaram"
+    no_content: "Nenhum conteúdo foi compartilhado"
   notice:
     not_connected: Ainda não conectado ao Teams
     call_elsewhere: "Você já está em uma chamada em outra organização"

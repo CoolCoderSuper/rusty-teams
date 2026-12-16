@@ -435,7 +435,13 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         match &action.kind {
-            CardActionKind::OpenUrl(url) => app_base::open_link::open_url(cx, url),
+            CardActionKind::OpenUrl(url) => {
+                #[cfg(windows)]
+                if let Some(link) = app_base::task_dialog::tab::task_link(url) {
+                    return self.open_card_task(scope.clone(), action_key, link, cx);
+                }
+                app_base::open_link::open_url(cx, url)
+            }
             _ => self.run_card_action(
                 scope.clone(),
                 action_key,

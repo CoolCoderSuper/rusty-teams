@@ -2929,6 +2929,42 @@ mod frames {
     }
 
     #[gpui_kit::test]
+    fn switching_to_compact_aligns_both_senders_in_one_column(cx: &mut TestAppContext) {
+        let (handle, app) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(px(1280.), px(800.)));
+        visual.update(|_, cx| {
+            app.update(cx, |state, cx| {
+                state.select(Selection::Chat("demo-chat-priya".to_owned()), cx)
+            })
+        });
+        collect(&mut visual, Some(TIMELINE_TAG));
+        for density in [
+            teams_core::MessageDensity::Compact,
+            teams_core::MessageDensity::Comfy,
+        ] {
+            visual.update(|_, cx| {
+                app.update(cx, |state, cx| {
+                    state.save_chat_setting(
+                        teams_core::ChatSettingChange::MessageDensity(density),
+                        cx,
+                    )
+                })
+            });
+            collect(&mut visual, None);
+            let left_edges: Vec<_> = BUBBLE_TAGS
+                .iter()
+                .filter_map(|tag| visual.debug_bounds(tag).map(|bounds| bounds.left()))
+                .collect();
+            assert!(left_edges.len() >= 2);
+            assert_eq!(
+                left_edges.iter().all(|edge| *edge == left_edges[0]),
+                density == teams_core::MessageDensity::Compact
+            );
+        }
+    }
+
+    #[gpui_kit::test]
     fn the_time_of_a_short_own_message_with_a_reaction_stays_in_its_bubble(
         cx: &mut TestAppContext,
     ) {

@@ -6,10 +6,17 @@
 <style>
 html, body { margin: 0; height: 100%; overflow: hidden; background: __BACKGROUND__; }
 iframe { display: block; width: 100%; height: 100%; border: 0; }
+dialog { background: __BACKGROUND__; color: CanvasText; color-scheme: light dark; padding: 0; border: 0; border-radius: 10px; max-width: 94vw; max-height: 94vh; }
+dialog::backdrop { background: #0007; }
+dialog header { display: flex; align-items: center; gap: 12px; padding: 8px 14px; font: 600 14px system-ui; }
+dialog header span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+dialog button { cursor: pointer; font-size: 19px; border: 0; background: transparent; color: inherit; }
+dialog iframe { height: calc(100% - 44px); }
 </style>
 </head>
 <body>
 <iframe id="app" sandbox="allow-downloads allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-pointer-lock allow-same-origin allow-scripts"></iframe>
+<dialog id="task"><header><span></span><button type="button" aria-label="Close">&#215;</button></header></dialog>
 <script>
 (() => {
   const config = __CONFIG__;
@@ -18,8 +25,46 @@ iframe { display: block; width: 100%; height: 100%; border: 0; }
   const originOf = (url) => { try { return new URL(url).origin; } catch (error) { return null; } };
   let childOrigin = null;
   const toHost = (message) => window.chrome.webview.postMessage(JSON.stringify(message));
-  const postToChild = (message) => {
-    if (frame.contentWindow && childOrigin) frame.contentWindow.postMessage(message, childOrigin);
+  const modal = document.getElementById('task');
+  let active = null;
+  let serial = 0;
+  const postToChild = (message, dialogId) => {
+    const target = dialogId === undefined ? frame : active?.id === dialogId ? active.frame : null;
+    if (target?.contentWindow && childOrigin) target.contentWindow.postMessage(message, childOrigin);
+  };
+  const closeTask = (error, result = '') => {
+    if (!active) return;
+    const closing = active;
+    active = null;
+    closing.frame.remove();
+    modal.close();
+    postToChild({...closing.call, args: [error, result]});
+  };
+  modal.querySelector('button').onclick = () => closeTask('Cancelled');
+  modal.oncancel = event => { event.preventDefault(); closeTask('Cancelled'); };
+  const resizeTask = (size, initial = false) => {
+    const presets = {width: [420, 600, 920], height: [330, 530, 720]};
+    for (const key of ['width', 'height']) {
+      if (!initial && size?.[key] == null) continue;
+      const value = size?.[key];
+      const index = ['small', 'medium', 'large'].indexOf(value);
+      const n = presets[key][index] || parseInt(value, 10) || presets[key][1];
+      modal.style[key] = Math.max(240, Math.min(1200, n)) + 'px';
+    }
+  };
+  const openTask = task => {
+    if (active || !childOrigin || originOf(task.url) !== childOrigin) {
+      postToChild({...task.call, args: ['Dialog unavailable', '']});
+      return;
+    }
+    const child = document.createElement('iframe');
+    child.setAttribute('sandbox', frame.getAttribute('sandbox'));
+    child.src = task.url;
+    active = {id: ++serial, frame: child, call: task.call, appId: task.appId};
+    modal.querySelector('span').textContent = typeof task.title === 'string' ? task.title : '';
+    resizeTask(task, true);
+    modal.append(child);
+    modal.showModal();
   };
   const load = (url) => {
     const origin = originOf(url);
@@ -27,24 +72,103 @@ iframe { display: block; width: 100%; height: 100%; border: 0; }
     childOrigin = origin;
     frame.src = url;
   };
-  const answerAuthToken = async ({id, uuidAsString, resource}) => {
+  const pending = new Map();
+  // Keep matching identity and access tokens together for this document only.
+  const issued = new Map();
+  const bridgeReply = (bridge, nestedApp, result) => {
+    const response = {messageType: 'NestedAppAuthResponse', requestId: bridge.requestId, success: false};
+    try {
+      // Check the subject of the broker's response against the host-selected
+      // account before passing the result to the registered frame.
+      const payload = result.idToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+      const claims = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(payload), c => c.charCodeAt(0))));
+      if (claims.aud !== nestedApp.clientId || claims.tid !== bridge.tenant || claims.oid !== bridge.user ||
+          !result.token || !(result.expiresIn > 0)) throw new Error();
+      response.account = {environment: 'login.microsoftonline.com', tenantId: claims.tid,
+        localAccountId: claims.oid, username: claims.preferred_username || claims.upn || '',
+        name: claims.name, idToken: result.idToken, idTokenClaims: claims};
+      response.token = {access_token: result.token, id_token: result.idToken,
+        expires_in: result.expiresIn, scope: result.scopes, properties: null};
+      response.success = true;
+    } catch {
+      response.error = {status: 'USER_INTERACTION_REQUIRED'};
+    }
+    return [null, JSON.stringify(response)];
+  };
+  const answerAuthToken = async ({id, uuidAsString, resource, nestedApp, origin, bridge, dialogId}) => {
+    if ((nestedApp || origin) && origin !== childOrigin) return;
+    const recipient = childOrigin;
     let args;
     try {
-      const acquire = await makeAcquirer({marginMs: config.marginMs, forceRefresh: false});
-      const {token, refreshError} = await acquire(resource, '.default');
-      args = token ? [true, token] : [false, refreshError || 'tokenFailed'];
+      const key = JSON.stringify([recipient, nestedApp, resource, bridge?.tenant, bridge?.user]);
+      const cached = issued.get(key);
+      if (bridge && !bridge.forceRefresh && cached && cached.until > Date.now() + config.marginMs) {
+        const expiresIn = Math.floor((cached.until - Date.now()) / 1000);
+        postToChild({id, uuidAsString, args: bridgeReply(bridge, nestedApp, {...cached.result, expiresIn})}, dialogId);
+        return;
+      }
+      issued.delete(key);
+      if (!pending.has(key)) {
+        const request = (async () => {
+          const acquire = await makeAcquirer({marginMs: config.marginMs, forceRefresh: !!bridge, nestedApp, tenant: bridge?.tenant, bridgeResult: !!bridge});
+          const result = await acquire(resource, '.default');
+          if (bridge && result.token && result.expiresIn && recipient === childOrigin) {
+            issued.set(key, {result, until: Date.now() + result.expiresIn * 1000});
+          }
+          return result;
+        })();
+        pending.set(key, request.finally(() => pending.delete(key)));
+      }
+      const result = await pending.get(key);
+      args = bridge ? bridgeReply(bridge, nestedApp, result) :
+        result.token ? [true, result.token] : [false, result.refreshError || 'tokenFailed'];
     } catch (error) {
-      args = [false, 'tokenFailed'];
+      args = bridge ? bridgeReply(bridge, nestedApp, {}) : [false, 'tokenFailed'];
     }
-    postToChild({id, uuidAsString, args});
+    if (recipient === childOrigin) postToChild({id, uuidAsString, args}, dialogId);
   };
   window.addEventListener('message', (event) => {
-    if (event.source !== frame.contentWindow || event.origin !== childOrigin) return;
-    if (event.data && typeof event.data === 'object') toHost({kind: 'sdk', message: event.data});
+    const message = event.data;
+    if (!message || typeof message !== 'object' || event.origin !== childOrigin) return;
+    if (event.source === frame.contentWindow) {
+      if (message.func === 'messageForChild' && active) {
+        postToChild({func: 'messageForChild', args: message.args}, active.id);
+      } else {
+        toHost({kind: 'sdk', message});
+      }
+      return;
+    }
+    if (!active || event.source !== active.frame.contentWindow) return;
+    switch (message.func) {
+      case 'messageForParent':
+        postToChild({func: 'messageForParent', args: message.args});
+        break;
+      case 'tasks.updateTask':
+      case 'dialog.update.resize':
+        resizeTask(message.args?.[0]);
+        break;
+      case 'tasks.completeTask':
+      case 'tasks.submitTask':
+      case 'dialog.url.submit': {
+        const ids = message.args?.[1];
+        if (ids != null && (!Array.isArray(ids) || (ids.length && !ids.includes(active.appId)))) {
+          closeTask('Recipient mismatch');
+        } else {
+          closeTask('', message.args?.[0]);
+        }
+        break;
+      }
+      case 'appInitialization.failure':
+        closeTask('Dialog unavailable');
+        break;
+      default:
+        toHost({kind: 'sdk', dialogId: active.id, message});
+    }
   });
   window.chrome.webview.addEventListener('message', (event) => {
     const directive = event.data || {};
-    if (directive.kind === 'post') postToChild(directive.message);
+    if (directive.kind === 'post') postToChild(directive.message, directive.dialogId);
+    else if (directive.kind === 'openDialog') openTask(directive);
     else if (directive.kind === 'authToken') answerAuthToken(directive);
     else if (directive.kind === 'load') load(directive.url);
   });

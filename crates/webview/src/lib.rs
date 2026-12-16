@@ -28,7 +28,7 @@ pub use geometry::{EmbedBounds, local_cutouts};
 #[cfg(windows)]
 pub use host::{HostConfig, start};
 #[cfg(windows)]
-pub use main_embed::{EmbedHost, MainEmbed};
+pub use main_embed::{AppDocument, EmbedHost, MainEmbed};
 #[cfg(windows)]
 pub use transport::{HostState, WebViewTransport};
 

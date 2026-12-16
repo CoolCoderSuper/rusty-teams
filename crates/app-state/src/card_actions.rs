@@ -34,6 +34,128 @@ pub enum CardTask {
 pub type CardAnswer = Result<(CardActionOutcome, Option<(ChatApp, String)>), String>;
 
 impl AppState {
+    /// A message-text task link has no originating card to submit to. It can
+    /// open a registered URL dialog, but must never synthesize a bot invocation.
+    #[cfg(windows)]
+    pub fn open_task_link(&mut self, url: &str, cx: &mut Context<Self>) -> bool {
+        let Some(link) = app_base::task_dialog::tab::task_link(url) else {
+            return false;
+        };
+        let Some(engine) = self.engine.clone() else {
+            return false;
+        };
+        if !link.bot.is_empty() {
+            // Teams handles the completion bot when there is no card scope.
+            return false;
+        }
+        let lookup = runtime::spawn(async move {
+            let app = chatsvc::app_catalog::verified_task_app(
+                engine.remote().session(),
+                &link.app,
+                &link.url,
+            )
+            .await
+            .ok()??;
+            Some((app, link))
+        });
+        cx.spawn(async move |this, cx| {
+            let resolved = lookup.await.ok().flatten();
+            this.update(cx, |state, cx| {
+                let Some((app, link)) = resolved else {
+                    state.raise_notice(app_base::ui_locale::tr("rail.app_unavailable"), None, cx);
+                    return;
+                };
+                let task = TaskDialog {
+                    title: link.title,
+                    width: link.width,
+                    height: link.height,
+                    kind: TaskDialogKind::Url {
+                        url: link.url.clone(),
+                        fallback_url: link.url,
+                    },
+                };
+                state.open_task_dialog(
+                    &CardScope::message("", "", 0),
+                    task,
+                    Some((app, String::new())),
+                    cx,
+                );
+            })
+            .ok();
+        })
+        .detach();
+        true
+    }
+
+    #[cfg(windows)]
+    pub fn open_card_task(
+        &mut self,
+        scope: CardScope,
+        key: String,
+        link: app_base::task_dialog::tab::TaskLink,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cards.is_busy(&key) {
+            return;
+        }
+        let Some(engine) = self.engine.clone() else {
+            return;
+        };
+        let sender = self
+            .store
+            .messages_by_id(
+                &scope.conversation_id,
+                std::slice::from_ref(&scope.message_id),
+            )
+            .ok()
+            .and_then(|mut rows| rows.remove(&scope.message_id))
+            .and_then(|row| row.sender_application_id);
+        let Some(sender) = sender else {
+            self.fail_card_action(
+                &scope,
+                &key,
+                app_base::ui_locale::tr("rail.app_unavailable"),
+                cx,
+            );
+            return;
+        };
+        self.cards.set_phase(&key, ActionPhase::Busy);
+        self.announce_cards(&scope, cx);
+        let lookup = runtime::spawn(async move {
+            let app = chatsvc::app_catalog::task_app(
+                engine.remote().session(),
+                &link.app,
+                &sender,
+                &link.bot,
+                &link.url,
+            )
+            .await
+            .ok()??;
+            let dialog = TaskDialog {
+                title: link.title,
+                width: link.width,
+                height: link.height,
+                kind: TaskDialogKind::Url {
+                    url: link.url.clone(),
+                    fallback_url: link.url,
+                },
+            };
+            Some((CardActionOutcome::Dialog(dialog), Some((app, link.bot))))
+        });
+        cx.spawn(async move |this, cx| {
+            let answer = lookup
+                .await
+                .ok()
+                .flatten()
+                .ok_or_else(|| app_base::ui_locale::tr("rail.app_unavailable"));
+            this.update(cx, |state, cx| {
+                state.finish_card_task(scope, key, answer, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub fn run_card_action(
         &mut self,
         scope: CardScope,

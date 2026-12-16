@@ -415,7 +415,9 @@ impl AppState {
             return None;
         }
         match self.call_launcher.clone() {
-            Some(launcher) if with_video => Some(launcher.start_video_call(spec)),
+            Some(launcher) if with_video => {
+                Some(launcher.start_video_call(spec, self.call_video_quality))
+            }
             Some(launcher) => Some(launcher.start_call(spec)),
             None => {
                 self.raise_notice(
@@ -1663,8 +1665,11 @@ impl AppState {
             );
             return;
         };
+        let quality = self.call_video_quality;
         let receiver =
-            crate::runtime::spawn(async move { launcher.accept_ring(ring_id, mode).await });
+            crate::runtime::spawn(
+                async move { launcher.accept_ring(ring_id, mode, quality).await },
+            );
         cx.spawn(async move |this, cx| {
             let handle = receiver.await.ok().flatten();
             this.update(cx, |state, cx| match handle {

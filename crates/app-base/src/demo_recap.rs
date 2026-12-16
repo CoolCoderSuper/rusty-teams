@@ -50,7 +50,9 @@ pub fn occurrences(conversation_id: &str, now: DateTime<Utc>) -> Vec<Occurrence>
         .into_iter()
         .map(|days_ago| Occurrence {
             message_id: format!("demo-recap-{days_ago}"),
+            call_id: None,
             started_at: Some(now - Duration::days(days_ago) - Duration::hours(1)),
+            ams_transcript: None,
             recording_url: format!("{DEMO_RECORDING_URL}-{days_ago}.mp4"),
             recording_name: Some(format!("Daily standup-{days_ago}-Meeting Recording.mp4")),
             duration_seconds: Some(920 + days_ago as u64 * 65),
@@ -74,6 +76,7 @@ pub fn details(occurrence: &Occurrence, now: DateTime<Utc>) -> RecordingDetails 
                 SHORT_EXPIRY_DAYS
             }) - Duration::minutes(1),
         ),
+        ams_transcript: None,
         transcript_id: Some("demo-transcript".to_owned()),
     }
 }

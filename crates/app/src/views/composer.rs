@@ -1098,6 +1098,7 @@ impl Composer {
             self.conversation_id = Some(conversation_id.to_owned());
             self.close_rewrite();
             self.close_attach_menu(window, cx);
+            self.cloud_picker = None;
             self.cancel_uploads();
             let dropped = if carry {
                 self.tray.keep_images_only()
@@ -1328,6 +1329,9 @@ impl Composer {
         let Some(outgoing) = self.outgoing(cx) else {
             return;
         };
+        if !was_editing && self.share_cloud_before_send(&outgoing, window, cx) {
+            return;
+        }
         self.typing.reset();
         self.load_draft(Draft::default(), InputContent::new(""), window, cx);
         self.mention_inputs.clear();

@@ -86,6 +86,9 @@ mod probe {
         let parent = create_hidden_parent().map_err(|error| format!("parent window: {error}"))?;
         let folder = std::env::temp_dir().join("rusty-teams-embed-probe-data");
         let host = EmbedHost::new(folder, true);
+        if std::env::args().any(|arg| arg == "--app") {
+            return check_app_document(parent, &host, started);
+        }
         let (embed, events) = host
             .open(EmbedSpec {
                 parent: parent.0 as isize,
@@ -150,6 +153,52 @@ mod probe {
 
         close(&embed, &mut probe, parent)?;
         println!("close ok");
+        unsafe {
+            let _ = DestroyWindow(parent);
+        }
+        Ok(())
+    }
+
+    // Exercise the production document filter and both directions of the SDK bridge
+    // without signing in, loading Teams or making requests to a provider.
+    fn check_app_document(parent: HWND, host: &EmbedHost, started: Instant) -> Result<(), String> {
+        let answered = std::rc::Rc::new(std::cell::Cell::new(false));
+        let result = answered.clone();
+        let (embed, events) = host
+            .open_app(
+                EmbedSpec {
+                    parent: parent.0 as isize,
+                    url: "https://teams.cloud.microsoft/__rusty/probe".into(),
+                    background: 0x1f1f1f,
+                },
+                webview::AppDocument::Local {
+                    html: r#"<script>
+                chrome.webview.addEventListener('message', ({data}) => {
+                    if (data.frameContext === 'content') chrome.webview.postMessage('ready');
+                });
+                chrome.webview.postMessage('initialize');
+            </script>"#
+                        .into(),
+                    reply: Box::new(move |message| {
+                        if message == "initialize" {
+                            return vec![r#"{"frameContext":"content"}"#.into()];
+                        }
+                        if message == "ready" {
+                            result.set(true);
+                        }
+                        vec![]
+                    }),
+                },
+            )
+            .ok_or("could not create app pane")?;
+        let mut probe = Probe {
+            started,
+            events,
+            seen: vec![],
+        };
+        embed.place(bounds(0, 0, 640, 480), true);
+        probe.wait_for("tab handshake", |_| answered.get())?;
+        close(&embed, &mut probe, parent)?;
         unsafe {
             let _ = DestroyWindow(parent);
         }

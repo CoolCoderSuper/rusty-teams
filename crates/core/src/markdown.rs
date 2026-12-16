@@ -12,8 +12,15 @@ static BOLD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\*\*([^*\n]+)\*\*")
 static LINK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[([^\]\n]+)\]\((https?://[^)\s]+)\)").unwrap());
 
-static MENTION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"<at>([^<>\n]{1,100})</at>").unwrap());
+// The numeric id indexes the card's mentions. It isn't a Teams user id.
+static MENTION: LazyLock<Regex> = LazyLock::new(|| {
+    // Card authors also use Teams' schema.org-style mention spans. Keep the
+    // name as plain text and discard all attributes, including the item index.
+    Regex::new(concat!(
+        r#"<at(?:[ \t]+id="[0-9]+")?>([^<>\n]{1,100})</at>"#,
+        r#"|(?i:<span\b[^<>]*?\sitemtype\s*=\s*(?:"https?://schema\.skype\.com/Mention"|'https?://schema\.skype\.com/Mention')[^<>]*>([^<>\n]{1,100})</span>)"#,
+    )).unwrap()
+});
 
 const LIST_MARKER: &str = "- ";
 
@@ -117,11 +124,12 @@ pub(crate) fn split_mentions(text: &str) -> Vec<Span> {
     let mut position = 0;
     for mention in MENTION.captures_iter(text) {
         let whole = mention.get(0).expect("group 0 always exists");
+        let (_, [name]) = mention.extract();
         if whole.start() > position {
             spans.push(Span::Text(text[position..whole.start()].to_owned()));
         }
         spans.push(Span::Mention {
-            name: mention[1].trim().to_owned(),
+            name: name.trim().to_owned(),
             id: None,
         });
         position = whole.end();
@@ -140,9 +148,10 @@ fn inline_html(text: &str, dialect: Dialect) -> String {
     let mut position = 0;
     for mention in MENTION.captures_iter(text) {
         let whole = mention.get(0).expect("group 0 always exists");
+        let (_, [name]) = mention.extract();
         html.push_str(&inline_markdown(&text[position..whole.start()], dialect));
         html.push_str("<at>");
-        html.push_str(&escape_html(&mention[1]));
+        html.push_str(&escape_html(name));
         html.push_str("</at>");
         position = whole.end();
     }

@@ -75,7 +75,8 @@ const SERIES_START_GAP: f32 = 8.;
 const SERIES_GAP: f32 = 2.;
 const COMPACT_SERIES_START_GAP: f32 = 4.;
 const COMPACT_SERIES_GAP: f32 = 1.;
-const COMPACT_BUBBLE_PADDING_Y: f32 = 4.;
+const COMPACT_BUBBLE_PADDING_Y: f32 = 2.;
+const COMPACT_AVATAR_SIZE: f32 = 20.;
 pub(super) const BODY_SIZE: f32 = 13.5;
 const MAX_WIDTH_RATIO: f32 = 0.7;
 /// A message with a table may take nearly the whole row before the table wraps, as in Teams.
@@ -404,7 +405,7 @@ fn bubble(
                 .rounded_tr(px(corners.top_right))
                 .rounded_br(px(corners.bottom_right))
                 .rounded_bl(px(corners.bottom_left))
-                .px(px(BUBBLE_PADDING_X))
+                .px(px(if extras.compact { 0. } else { BUBBLE_PADDING_X }))
                 .py(px(bubble_padding_y(extras.compact)))
         })
         .text_size(px(BODY_SIZE))
@@ -419,7 +420,7 @@ fn bubble(
     let failed = matches!(row.delivery, Delivery::Failed(_));
     let scheduled = matches!(row.delivery, Delivery::Scheduled(_));
     element = element
-        .when(!scheduled && jumbo.is_none(), |bubble| {
+        .when(!extras.compact && !scheduled && jumbo.is_none(), |bubble| {
             bubble.bg(if own && !failed {
                 theme::bubble_own()
             } else {
@@ -473,7 +474,7 @@ fn bubble(
         || row.meeting_link.is_some()
         || row.link_preview.is_some()
         || !cards.is_empty();
-    let padded_blocks = if has_reactions || trailing_content || jumbo.is_some() {
+    let padded_blocks = if extras.compact || has_reactions || trailing_content || jumbo.is_some() {
         None
     } else {
         with_meta_room(&row.blocks, meta_room(row, own, saved))
@@ -519,25 +520,29 @@ fn bubble(
             extras.react.clone(),
             extras.controls.as_ref(),
         );
-        content = content.child(
-            h_flex()
-                .gap(px(8.))
-                .items_end()
-                .when(jumbo.is_some() && own, |line| line.justify_end())
-                .child(if jumbo.is_some() {
-                    pills
-                } else {
-                    pills.flex_auto()
-                })
-                .child(shifted_right(
-                    h_flex()
-                        .flex_none()
-                        .mb(px(META_BOTTOM_INSET - bubble_padding_y(extras.compact)))
-                        .child(bubble_meta(row, index, own, saved)),
-                    jumbo.is_some(),
-                )),
-        );
-    } else if !meta_inline {
+        if extras.compact {
+            content = content.child(pills);
+        } else {
+            content = content.child(
+                h_flex()
+                    .gap(px(8.))
+                    .items_end()
+                    .when(jumbo.is_some() && own, |line| line.justify_end())
+                    .child(if jumbo.is_some() {
+                        pills
+                    } else {
+                        pills.flex_auto()
+                    })
+                    .child(shifted_right(
+                        h_flex()
+                            .flex_none()
+                            .mb(px(META_BOTTOM_INSET - bubble_padding_y(extras.compact)))
+                            .child(bubble_meta(row, index, own, saved)),
+                        jumbo.is_some(),
+                    )),
+            );
+        }
+    } else if !extras.compact && !meta_inline {
         content = content.child(shifted_right(
             h_flex()
                 .justify_end()
@@ -644,7 +649,11 @@ fn shifted_right(meta: Div, jumbo: bool) -> Div {
 }
 
 fn bubble_meta(row: &MessageRow, index: usize, own: bool, saved: bool) -> Div {
-    let tint = if own {
+    message_meta(row, index, own, saved, false)
+}
+
+fn message_meta(row: &MessageRow, index: usize, own: bool, saved: bool, compact: bool) -> Div {
+    let tint = if own && !compact {
         theme::own_meta()
     } else {
         theme::text_muted()
@@ -667,7 +676,7 @@ fn bubble_meta(row: &MessageRow, index: usize, own: bool, saved: bool) -> Div {
                 theme::accent_text(),
             ))
         })
-        .child(row.time.clone())
+        .when(!compact, |meta| meta.child(row.time.clone()))
         .when(own && row.delivery == Delivery::Sending, |meta| {
             meta.child(symbol("schedule", META_CHECK_SIZE, tint))
         })
@@ -863,7 +872,7 @@ pub(super) fn delivery_note(
     }
 }
 
-fn others_row(
+fn left_aligned_row(
     row: &MessageRow,
     index: usize,
     directory: &Directory,
@@ -875,6 +884,13 @@ fn others_row(
     let translation = extras.translation.take();
     let agent_run = extras.agent_run.take();
     let reaction_proposal = extras.reaction_proposal.take();
+    let compact = extras.compact;
+    let saved = extras.saved;
+    let avatar_size = if compact {
+        COMPACT_AVATAR_SIZE
+    } else {
+        AVATAR_SIZE
+    };
     let first = !row.series.has_prev;
     let author = bot.map_or_else(|| row.author.clone(), |bot| bot.name.clone());
     let profile_user = row.sender_id.as_deref().filter(|_| bot.is_none());
@@ -882,30 +898,57 @@ fn others_row(
         .gap(px(if extras.compact { 1. } else { 2. }))
         .flex_1()
         .min_w_0()
-        .max_w(bubble_max_width(
-            row,
-            &extras.timeline,
-            AVATAR_SIZE + AVATAR_GAP,
-            extras.compact,
-            directory,
-            cx,
-        ))
+        .when(!compact, |column| {
+            column.max_w(bubble_max_width(
+                row,
+                &extras.timeline,
+                avatar_size + AVATAR_GAP,
+                extras.compact,
+                directory,
+                cx,
+            ))
+        })
         .items_start();
     if first {
         column = column.child(
-            h_flex().gap(px(8.)).items_baseline().pl(px(2.)).child(
-                opens_profile(
-                    div().id(ElementId::Name(format!("author-{index}").into())),
-                    profile_user,
+            h_flex()
+                .gap(px(8.))
+                .items_baseline()
+                .pl(px(if compact { 0. } else { 2. }))
+                .child(
+                    opens_profile(
+                        div().id(ElementId::Name(format!("author-{index}").into())),
+                        profile_user,
+                    )
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::text_soft())
+                    .child(author.clone()),
                 )
-                .text_size(px(12.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme::text_soft())
-                .child(author.clone()),
-            ),
+                .when(compact, |header| {
+                    header.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(META_SIZE))
+                            .text_color(theme::text_muted())
+                            .child(row.time.clone()),
+                    )
+                }),
         );
     }
-    column = column.child(bubble(row, index, false, directory, extras, cx));
+    let body = bubble(row, index, false, directory, extras, cx);
+    column = if compact {
+        column.child(
+            h_flex()
+                .w_full()
+                .items_end()
+                .gap(px(4.))
+                .child(body.flex_1().min_w_0())
+                .child(message_meta(row, index, row.own, saved, true).flex_none()),
+        )
+    } else {
+        column.child(body)
+    };
     column = column.children(agent_chip(agent_run));
     column = column.children(reaction_proposal.map(|pill| reaction_pill(pill, &row.key)));
     column = column.children(translation_line(row, index, translation.as_ref()));
@@ -913,26 +956,26 @@ fn others_row(
         column = column.child(note);
     }
     let lead = if let Some(bot) = bot.filter(|_| first) {
-        bot_avatar(bot, AVATAR_SIZE)
+        bot_avatar(bot, avatar_size)
     } else if first {
         let avatar = person_avatar(
             directory,
             row.sender_id.as_deref(),
             &row.author,
-            AVATAR_SIZE,
+            avatar_size,
         );
         match row.sender_id.as_deref() {
             Some(sender_id) => with_presence(
                 avatar,
                 directory.presence_of(sender_id),
-                AVATAR_SIZE,
+                avatar_size,
                 theme::surface(),
             )
             .into_any_element(),
             None => avatar,
         }
     } else {
-        div().size(px(AVATAR_SIZE)).into_any_element()
+        div().size(px(avatar_size)).into_any_element()
     };
     h_flex()
         .w_full()
@@ -943,7 +986,7 @@ fn others_row(
                 div().id(ElementId::Name(format!("author-avatar-{index}").into())),
                 profile_user.filter(|_| first),
             )
-            .w(px(AVATAR_SIZE))
+            .w(px(avatar_size))
             .flex_none()
             .child(lead),
         )
@@ -1060,10 +1103,10 @@ pub fn render_message_row(
     if row.new_marker {
         container = container.child(new_marker());
     }
-    let body = if own {
+    let body = if own && !compact {
         own_row(row, index, directory, delivery, extras, cx)
     } else {
-        others_row(row, index, directory, bot.as_ref(), delivery, extras, cx)
+        left_aligned_row(row, index, directory, bot.as_ref(), delivery, extras, cx)
     };
     let body = match appear_kind.filter(|_| !cx.reduce_motion()) {
         Some(kind) => appear(body, &row.key, kind).into_any_element(),

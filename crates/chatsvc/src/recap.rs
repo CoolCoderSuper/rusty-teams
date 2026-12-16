@@ -1,3 +1,4 @@
+pub(crate) mod ams;
 use std::collections::{BTreeSet, HashSet};
 
 use base64::Engine as _;
@@ -23,8 +24,10 @@ const ORIGINAL_NAME_OPEN: &str = "<OriginalName v=\"";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Occurrence {
     pub message_id: String,
+    pub call_id: Option<String>,
     pub started_at: Option<DateTime<Utc>>,
     pub recording_url: String,
+    pub ams_transcript: Option<String>,
     pub recording_name: Option<String>,
     pub duration_seconds: Option<u64>,
     pub organizer_id: Option<String>,
@@ -39,6 +42,9 @@ pub struct RecordingDetails {
     pub duration_seconds: Option<u64>,
     pub expires_at: Option<DateTime<Utc>>,
     pub transcript_id: Option<String>,
+    /// Selected only after a successful WebVTT fetch. Keep the drive item
+    /// separate so a fallback never changes playback or deletion targets.
+    pub ams_transcript: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -102,6 +108,7 @@ impl<'a> Recap<'a> {
         let mut deleted = HashSet::new();
         let sites: BTreeSet<String> = occurrences
             .iter()
+            .filter(|o| !o.recording_url.is_empty())
             .map(|occurrence| site_origin(&occurrence.recording_url))
             .collect();
         for site in sites {
@@ -140,6 +147,62 @@ impl<'a> Recap<'a> {
         &self,
         occurrence: &Occurrence,
     ) -> Result<RecordingDetails, TranscriptError> {
+        self.details_with_status(occurrence)
+            .await
+            .map(|(details, _)| details)
+    }
+
+    /// A transcript listing error must not hide a playable recording.
+    pub async fn recording_with_transcript(
+        &self,
+        occurrence: &Occurrence,
+    ) -> Result<
+        (
+            RecordingDetails,
+            Result<Vec<TranscriptTurn>, TranscriptError>,
+        ),
+        TranscriptError,
+    > {
+        let (mut details, listing_error) = self.details_with_status(occurrence).await?;
+        let turns = self
+            .load_transcript(occurrence, &mut details, listing_error)
+            .await;
+        Ok((details, turns))
+    }
+
+    async fn details_with_status(
+        &self,
+        occurrence: &Occurrence,
+    ) -> Result<(RecordingDetails, Option<TranscriptError>), TranscriptError> {
+        if !occurrence.recording_url.is_empty() {
+            let result = self.drive_details(occurrence).await;
+            if result.is_ok() || !occurrence.ams_transcript.as_deref().is_some_and(ams::valid) {
+                return result;
+            }
+        }
+        let url = occurrence
+            .ams_transcript
+            .as_ref()
+            .filter(|s| ams::valid(s))
+            .ok_or(TranscriptError::NoRecording)?;
+        Ok((
+            RecordingDetails {
+                item_url: url.clone(),
+                audio_only: false,
+                transcript_only: true,
+                duration_seconds: occurrence.duration_seconds,
+                expires_at: None,
+                transcript_id: None,
+                ams_transcript: None,
+            },
+            None,
+        ))
+    }
+
+    async fn drive_details(
+        &self,
+        occurrence: &Occurrence,
+    ) -> Result<(RecordingDetails, Option<TranscriptError>), TranscriptError> {
         let site = site_origin(&occurrence.recording_url);
         let site_scope = Scope::new(site.clone(), SITE_SCOPE);
         let item = self
@@ -170,25 +233,74 @@ impl<'a> Recap<'a> {
                 &site_scope,
                 TranscriptError::NoTranscript,
             )
-            .await
-            .ok();
-        Ok(RecordingDetails {
-            audio_only: occurrence.audio_only || is_audio_only(&item),
-            transcript_only: is_transcript_only(&item),
-            duration_seconds: item_duration_seconds(&item).or(occurrence.duration_seconds),
-            expires_at: expiration.as_ref().and_then(parse_expiration),
-            transcript_id: listing
-                .as_ref()
-                .and_then(|listing| newest_transcript(parse_transcript_list(listing)))
-                .map(|transcript| transcript.id),
-            item_url,
-        })
+            .await;
+        let listing = match listing {
+            Err(TranscriptError::NoTranscript) => Ok(serde_json::Value::Null),
+            other => other,
+        };
+        Ok((
+            RecordingDetails {
+                audio_only: occurrence.audio_only || is_audio_only(&item),
+                transcript_only: is_transcript_only(&item),
+                duration_seconds: item_duration_seconds(&item).or(occurrence.duration_seconds),
+                expires_at: expiration.as_ref().and_then(parse_expiration),
+                ams_transcript: None,
+                transcript_id: listing
+                    .as_ref()
+                    .ok()
+                    .and_then(|listing| newest_transcript(parse_transcript_list(listing)))
+                    .map(|transcript| transcript.id),
+                item_url,
+            },
+            listing.err(),
+        ))
+    }
+
+    /// Prefer a recording's own transcript. The Teams media view can be
+    /// ready first, including when the OneDrive media listing is unavailable.
+    async fn load_transcript(
+        &self,
+        occurrence: &Occurrence,
+        details: &mut RecordingDetails,
+        listing_error: Option<TranscriptError>,
+    ) -> Result<Vec<TranscriptTurn>, TranscriptError> {
+        let primary = if details.transcript_id.is_some() {
+            let result = self.transcript(details).await;
+            if result.as_ref().is_ok_and(|turns| !turns.is_empty()) {
+                return result;
+            }
+            Some(result)
+        } else {
+            listing_error.map(Err)
+        };
+        let Some(url) = occurrence
+            .ams_transcript
+            .as_deref()
+            .filter(|url| ams::valid(url))
+        else {
+            return primary.unwrap_or_else(|| Ok(Vec::new()));
+        };
+        match ams::download(self.session, url).await {
+            Ok(vtt) => {
+                let turns = ams::turns(&vtt);
+                if !turns.is_empty() || primary.as_ref().is_none_or(Result::is_err) {
+                    details.ams_transcript = Some(url.to_owned());
+                }
+                Ok(turns)
+            }
+            Err(error) => primary.unwrap_or(Err(error)),
+        }
     }
 
     pub async fn transcript(
         &self,
         details: &RecordingDetails,
     ) -> Result<Vec<TranscriptTurn>, TranscriptError> {
+        if ams::valid(&details.item_url) {
+            return Ok(ams::turns(
+                &ams::download(self.session, &details.item_url).await?,
+            ));
+        }
         let transcript_id = details
             .transcript_id
             .as_deref()
@@ -210,6 +322,16 @@ impl<'a> Recap<'a> {
         details: &RecordingDetails,
         format: TranscriptFormat,
     ) -> Result<Vec<u8>, TranscriptError> {
+        if let Some(url) = details
+            .ams_transcript
+            .as_deref()
+            .or_else(|| ams::valid(&details.item_url).then_some(details.item_url.as_str()))
+        {
+            if format != TranscriptFormat::Vtt {
+                return Err(TranscriptError::NoTranscript);
+            }
+            return Ok(ams::download(self.session, url).await?.into_bytes());
+        }
         let transcript_id = details
             .transcript_id
             .as_deref()
@@ -232,6 +354,9 @@ impl<'a> Recap<'a> {
         &self,
         details: &RecordingDetails,
     ) -> Result<(), TranscriptError> {
+        if ams::valid(&details.item_url) {
+            return Err(TranscriptError::NoRecording);
+        }
         let site_scope = Scope::new(site_origin(&details.item_url), SITE_SCOPE);
         self.session
             .request(Method::Delete, &details.item_url, &site_scope, None)
@@ -353,18 +478,30 @@ pub fn parse_occurrences(messages_json: &Value) -> Vec<Occurrence> {
                 == Some(RECORDING_EVENT)
                 && detail.get("callRecordingStatus").and_then(Value::as_str)
                     == Some(RECORDING_SUCCESS);
-            let url = detail.get("callRecordingUrl").and_then(Value::as_str)?;
-            if !finished || !url.starts_with("https://") {
+            let url = detail["callRecordingUrl"]
+                .as_str()
+                .filter(|url| url.starts_with("https://"))
+                .unwrap_or_default();
+            let ams_transcript = detail["amsTranscript"]
+                .as_str()
+                .filter(|s| ams::valid(s))
+                .map(str::to_owned);
+            if !finished || (url.is_empty() && ams_transcript.is_none()) {
                 return None;
             }
             Some(Occurrence {
                 message_id: message.get("id").and_then(Value::as_str)?.to_owned(),
+                call_id: detail["callId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned),
                 started_at: message
                     .get("createdDateTime")
                     .and_then(Value::as_str)
                     .and_then(|stamp| DateTime::parse_from_rfc3339(stamp).ok())
                     .map(|stamp| stamp.with_timezone(&Utc)),
                 recording_url: url.to_owned(),
+                ams_transcript,
                 recording_name: detail
                     .get("callRecordingDisplayName")
                     .and_then(Value::as_str)
@@ -422,7 +559,10 @@ pub fn with_audio_only(
 
 pub fn sorted_occurrences(mut occurrences: Vec<Occurrence>) -> Vec<Occurrence> {
     occurrences.sort_by_key(|occurrence| std::cmp::Reverse(occurrence.started_at));
-    occurrences.dedup_by(|left, right| left.recording_url == right.recording_url);
+    occurrences.dedup_by(|left, right| {
+        left.message_id == right.message_id
+            || (!left.recording_url.is_empty() && left.recording_url == right.recording_url)
+    });
     occurrences
 }
 
@@ -538,6 +678,19 @@ mod tests {
     fn fixture(name: &str) -> Value {
         let path = format!("{}/tests/fixtures/recap/{name}", env!("CARGO_MANIFEST_DIR"));
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn missing_onedrive_links_keep_distinct_transcripts() {
+        let values = ["a","b"].map(|id|serde_json::json!({"id":id,"eventDetail":{"@odata.type":RECORDING_EVENT,"callRecordingStatus":"success","callRecordingUrl":"","amsTranscript":format!("https://eu.asyncgw.teams.microsoft.com/v1/objects/{id}/views/transcript")}}));
+        let page = serde_json::json!({"value":values});
+        let items = sorted_occurrences(parse_occurrences(&page));
+        assert_eq!(items.len(), 2);
+        assert!(
+            items
+                .iter()
+                .all(|item| item.recording_url.is_empty() && item.ams_transcript.is_some())
+        );
     }
 
     #[test]

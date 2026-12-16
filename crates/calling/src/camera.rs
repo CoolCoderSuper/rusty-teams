@@ -2052,17 +2052,21 @@ mod tests {
         if cfg!(target_os = "macos") {
             return;
         }
-        let index = resolve_camera(&DeviceChoice::SystemDefault).index;
-        let expected = list_cameras()
-            .first()
-            .map(|camera| {
-                camera.key.parse().map_or_else(
-                    |_| CameraIndex::String(camera.key.clone()),
-                    CameraIndex::Index,
-                )
-            })
-            .unwrap_or(CameraIndex::Index(0));
-        assert_eq!(index, expected);
+        // The persisted Windows device key is distinct from the capture index.
+        let camera = nokhwa::utils::CameraInfo::new(
+            "USB camera",
+            "Camera",
+            "stable-device-id",
+            CameraIndex::Index(3),
+        );
+        let resolved = resolve_from(&DeviceChoice::SystemDefault, vec![camera]);
+        assert_eq!(resolved.index, CameraIndex::Index(3));
+        #[cfg(windows)]
+        assert_eq!(resolved.windows_target, "stable-device-id");
+        assert_eq!(
+            resolve_from(&DeviceChoice::SystemDefault, vec![]).index,
+            CameraIndex::Index(0)
+        );
     }
 
     #[cfg(target_os = "linux")]

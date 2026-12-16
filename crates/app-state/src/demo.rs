@@ -1824,6 +1824,7 @@ fn bot_app() -> ChatApp {
         accent_color: None,
         web_application_resource: None,
         valid_domains: Vec::new(),
+        personal_tabs: vec![],
     }
 }
 

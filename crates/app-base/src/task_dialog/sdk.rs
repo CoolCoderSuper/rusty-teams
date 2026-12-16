@@ -31,6 +31,7 @@ pub struct HostContext {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
+    Close,
     Submit(Value),
     Resize {
         width: Option<u32>,
@@ -108,14 +109,19 @@ fn new_window(envelope: &Value) -> Handled {
 }
 
 fn is_web_link(link: &str) -> bool {
-    link.starts_with("https://") || link.starts_with("http://")
+    url::Url::parse(link).is_ok_and(|url| {
+        matches!(url.scheme(), "https" | "http")
+            && url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+    })
 }
 
 /// Teams SSO hands out a token only for the app's own `api://…` resource. Anything else,
 /// such as `https://graph.microsoft.com`, would give the app the user's first-party Teams token.
 /// The page matches cached tokens by prefix, so the resource also needs a path (`api://host/<id>`
 /// or `api://botid-<id>`): a bare `api://host` would collect other apps' tokens on that host.
-fn is_app_sso_resource(resource: &str) -> bool {
+pub(super) fn is_app_sso_resource(resource: &str) -> bool {
     let Some(rest) = resource.strip_prefix("api://") else {
         return false;
     };
@@ -147,12 +153,10 @@ fn call(request: &Request, context: &HostContext) -> Handled {
         }
         "tasks.completeTask" | "tasks.submitTask" | "dialog.url.submit" => Handled {
             directives: Vec::new(),
-            effect: request
-                .args
-                .first()
-                .filter(|result| !result.is_null())
-                .cloned()
-                .map(Effect::Submit),
+            effect: Some(match request.args.first() {
+                None | Some(Value::Null) => Effect::Close,
+                Some(result) => Effect::Submit(result.clone()),
+            }),
         },
         "tasks.updateTask" | "dialog.update.resize" => Handled {
             directives: Vec::new(),
@@ -231,8 +235,7 @@ pub fn runtime_config() -> Value {
         "isLegacyTeams": true,
         "supports": {
             "dialog": {
-                "card": {"bot": {}},
-                "url": {"bot": {}, "parentCommunication": {}},
+                "url": {},
                 "update": {},
             },
             "logs": {},
@@ -332,10 +335,11 @@ mod tests {
     }
 
     #[test]
-    fn the_runtime_config_supports_bot_url_dialogs_and_resizing() {
+    fn task_frames_only_advertise_url_submission_and_resizing() {
         let runtime = runtime_config();
         assert_eq!(runtime["apiVersion"], 4);
-        assert!(runtime["supports"]["dialog"]["url"]["bot"].is_object());
+        assert_eq!(runtime["supports"]["dialog"]["url"], json!({}));
+        assert!(runtime["supports"]["dialog"].get("card").is_none());
         assert!(runtime["supports"]["dialog"]["update"].is_object());
     }
 
@@ -437,9 +441,10 @@ mod tests {
     }
 
     #[test]
-    fn submitting_without_a_result_sends_nothing() {
+    fn submitting_without_a_result_closes_without_sending() {
         let handled = handle(&call("tasks.completeTask", json!([])), &context());
-        assert_eq!(handled, Handled::default());
+        assert_eq!(handled.effect, Some(Effect::Close));
+        assert!(handled.directives.is_empty());
     }
 
     #[test]

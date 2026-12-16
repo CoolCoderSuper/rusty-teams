@@ -506,6 +506,70 @@ fn icon_elements_and_action_icons_are_parsed() {
 }
 
 #[test]
+fn positive_style_is_distinct_from_overflow_mode() {
+    let card = parse(json!({"actions": [
+        {"type": "Action.Submit", "title": "Send", "style": "positive"},
+        {"type": "Action.Submit", "title": "More", "mode": "secondary"}
+    ]}));
+    assert!(card.actions[0].positive);
+    assert!(!card.actions[1].positive);
+}
+
+#[test]
+fn skype_span_card_mentions_render_as_names_in_plain_and_rich_text() {
+    let line = r#"From <span contenteditable="false" itemscope="" itemtype="http://schema.skype.com/Mention" itemid="0">Ada Example</span>!"#;
+    let card = parse(json!({"body": [
+        {"type":"TextBlock","text":line},
+        {"type":"RichTextBlock","inlines":[{"type":"TextRun","text":line}]}
+    ]}));
+    for item in &card.items {
+        let CardElement::Text(text) = &item.element else {
+            panic!("text")
+        };
+        assert_eq!(
+            text.spans,
+            vec![
+                Span::Text("From ".into()),
+                Span::Mention {
+                    name: "Ada Example".into(),
+                    id: None
+                },
+                Span::Text("!".into())
+            ]
+        );
+    }
+}
+
+#[test]
+fn numbered_card_mentions_keep_names_without_treating_indices_as_user_ids() {
+    let line = r#"<at id="1">Ada</at> thanked <at id="0">Bo</at> 🎉"#;
+    let card = parse(json!({"body": [
+        {"type": "TextBlock", "text": line},
+        {"type": "RichTextBlock", "inlines": [{"type": "TextRun", "text": line}]}
+    ]}));
+    for item in &card.items {
+        let CardElement::Text(text) = &item.element else {
+            panic!("text")
+        };
+        assert_eq!(
+            text.spans,
+            vec![
+                Span::Mention {
+                    name: "Ada".into(),
+                    id: None
+                },
+                Span::Text(" thanked ".into()),
+                Span::Mention {
+                    name: "Bo".into(),
+                    id: None
+                },
+                Span::Text(" 🎉".into()),
+            ]
+        );
+    }
+}
+
+#[test]
 fn mentions_and_italic_survive_in_text_fact_and_rich_text() {
     let card = parse(json!({"body": [
         {"type": "TextBlock", "text": "Hi <at>Ada</at>, this is _soft_ and snake_case_x"},

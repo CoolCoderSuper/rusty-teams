@@ -145,6 +145,19 @@ impl ConversationView {
         else {
             return;
         };
+        #[cfg(windows)]
+        if crate::inline_video::available()
+            && !tab.definition_id.starts_with("com.microsoft.")
+            && !tab.definition_id.is_empty()
+            && crate::views::shell::app_pane::open_channel(
+                &fallback_tab_link(&tab, &channel_id),
+                tab.name.clone(),
+                &tab.definition_id,
+                cx,
+            )
+        {
+            return;
+        }
         let resolved = self.tab_links.get(&tab.tab_id).map(String::as_str);
         match tab_action(&tab, resolved) {
             TabAction::Browser(url) => app_base::open_link::open_url(cx, &url),

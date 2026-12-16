@@ -207,7 +207,9 @@ mod tests {
     fn occurrence(name: Option<&str>) -> Occurrence {
         Occurrence {
             message_id: "1".to_owned(),
+            call_id: None,
             started_at: None,
+            ams_transcript: None,
             recording_url: "https://a.example/x.mp4".to_owned(),
             recording_name: name.map(str::to_owned),
             duration_seconds: None,
@@ -224,6 +226,7 @@ mod tests {
             transcript_only,
             duration_seconds: None,
             expires_at: None,
+            ams_transcript: None,
             transcript_id: None,
         };
         assert!(!shows_recording(&Load::Ready(details(true))));

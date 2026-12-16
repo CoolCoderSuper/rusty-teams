@@ -333,6 +333,7 @@ dependencies = [
  "libpulse-simple-binding",
  "log",
  "mcp",
+ "percent-encoding",
  "raw-window-handle",
  "resvg 0.46.0",
  "ring",

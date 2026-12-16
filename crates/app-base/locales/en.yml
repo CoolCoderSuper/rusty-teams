@@ -410,6 +410,15 @@ settings:
     call_queue: "Call queue calls"
     delegate: "Delegated calls"
 rail:
+  apps: "Apps"
+  teams_web: "Teams on the web"
+  tab_failed: "The Teams tab couldn’t load."
+  use_teams_host: "Use Teams host"
+  open_website: "Open app website"
+  app_start_failed: "Could not start the embedded browser."
+  app_unavailable: "No compatible tab was found. You can open this app in Teams on the web."
+  reload_apps: "Refresh apps"
+  bot_chat_unavailable: "Couldn’t find an existing chat with this app."
   activity: Activity
   chat: Chat
   teams: Teams
@@ -879,11 +888,23 @@ calls:
   mini:
     back_to_call: "Back to call"
   options:
+    ai_menu: "Copilot and Facilitator"
+    ai_policy: "Allow Copilot and Facilitator"
+    start_facilitator: "Start Facilitator"
+    start_notes: "Start live notes"
+    notes_active: "Facilitator is taking notes."
+    stop_facilitator: "Stop Facilitator"
+    ai_warning: "Facilitator shares AI notes with participants and may start transcription."
+    ai_unavailable: "Facilitator is unavailable under the current meeting settings."
+    ai_save: "Save changes before using Facilitator."
+    facilitator_failed: "Teams could not change Facilitator in this meeting."
     attendee_camera: "Allow camera for attendees"
     attendee_mic: "Allow mic for attendees"
     bypass_lobby: "Who can bypass the lobby"
     chat: "Meeting chat"
     choice:
+      only_during_the_meeting: "Only during the meeting"
+      during_and_after_the_meeting: "During and after the meeting"
       everyone: "Everyone"
       in_meeting_only: "In-meeting only"
       off: "Off"
@@ -959,7 +980,10 @@ calls:
     like: "Like"
     surprised: "Surprised"
   recap:
+    no_content: "No content was shared"
     content: "Content"
+    speaker_one: "%{count} speaker"
+    speaker_many: "%{count} speakers"
     expires_many: "Expires in %{count} days"
     expires_one: "Expires in 1 day"
     view: "View recap"
@@ -1994,6 +2018,8 @@ state:
     title_recording_started: "Recording has started"
     title_recording_stopped: "Recording stopped"
     title_recording_ready: "Recording is ready"
+    title_recording_failed: "Recording failed"
+    recording_delayed: "Recording isn't available yet"
     title_transcript_started: "Transcription has started"
     title_colon: "%{title}:"
     title_period: "%{title}."

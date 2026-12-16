@@ -267,6 +267,15 @@ settings:
   calls:
     ringtones: Beltonen
 rail:
+  apps: "Apps"
+  teams_web: "Teams op het web"
+  tab_failed: "Het Teams-tabblad kan niet worden geladen."
+  use_teams_host: "Teams-host gebruiken"
+  open_website: "App-website openen"
+  app_start_failed: "De ingebouwde browser kan niet worden gestart."
+  app_unavailable: "Geen compatibel tabblad gevonden. Open deze app in Teams op het web."
+  reload_apps: "Apps vernieuwen"
+  bot_chat_unavailable: "Geen bestaande chat met deze app gevonden."
   activity: Activiteit
   chat: Chat
   teams: Teams
@@ -372,6 +381,10 @@ install:
   up_to_date: Rusty Teams is bijgewerkt
   update_failed: "Controleren op updates is mislukt: %{detail}"
 calls:
+  recap:
+    speaker_one: "%{count} spreker"
+    speaker_many: "%{count} sprekers"
+    no_content: "Er is geen inhoud gedeeld"
   notice:
     not_connected: Nog niet verbonden met Teams
     call_elsewhere: "Je bent al in een gesprek in een andere organisatie"

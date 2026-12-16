@@ -277,6 +277,7 @@ pub struct CardAction {
     pub collects_inputs: bool,
     pub icon: Option<CardActionIcon>,
     pub secondary: bool,
+    pub positive: bool,
     pub tooltip: Option<String>,
 }
 
@@ -1242,6 +1243,8 @@ fn parse_action_titled(value: &Value, title_required: bool) -> Option<CardAction
         icon: string_field(value, "iconUrl").and_then(parse_action_icon),
         secondary: string_field(value, "mode")
             .is_some_and(|mode| mode.eq_ignore_ascii_case("secondary")),
+        positive: string_field(value, "style")
+            .is_some_and(|style| style.eq_ignore_ascii_case("positive")),
         tooltip: string_field(value, "tooltip")
             .map(str::trim)
             .filter(|tooltip| !tooltip.is_empty())

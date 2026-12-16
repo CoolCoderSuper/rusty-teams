@@ -22,6 +22,7 @@ pub enum CallPhase {
     RecordingStarted,
     RecordingStopped,
     RecordingSaved,
+    RecordingFailed,
     TranscriptStarted,
 }
 
@@ -107,6 +108,7 @@ fn recording_phase(detail: &Value) -> Option<CallPhase> {
         "initial" => Some(CallPhase::RecordingStarted),
         "chunkFinished" => Some(CallPhase::RecordingStopped),
         "success" => Some(CallPhase::RecordingSaved),
+        "failure" | "failed" | "error" => Some(CallPhase::RecordingFailed),
         _ => None,
     }
 }
@@ -191,6 +193,7 @@ impl CallEvent {
             CallPhase::RecordingStarted
                 | CallPhase::RecordingStopped
                 | CallPhase::RecordingSaved
+                | CallPhase::RecordingFailed
                 | CallPhase::TranscriptStarted
         )
     }
@@ -205,6 +208,7 @@ impl CallEvent {
             (CallPhase::RecordingStarted, _) => "Recording has started",
             (CallPhase::RecordingStopped, _) => "Recording stopped",
             (CallPhase::RecordingSaved, _) => "Recording is ready",
+            (CallPhase::RecordingFailed, _) => "Recording failed",
             (CallPhase::TranscriptStarted, _) => "Transcription has started",
         }
     }
@@ -296,6 +300,17 @@ pub fn format_duration(seconds: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_recording_survives_storage() {
+        let event = CallEvent::from_graph(&serde_json::json!({
+            "@odata.type": RECORDING_TYPE, "callRecordingStatus": "failure", "callId": "demo"
+        }))
+        .unwrap();
+        assert_eq!(event.phase, CallPhase::RecordingFailed);
+        assert!(event.is_recording());
+        assert_eq!(CallEvent::from_json(&event.to_json()), Some(event));
+    }
 
     #[test]
     fn only_a_sharepoint_host_gets_a_thumbnail() {
@@ -407,7 +422,7 @@ mod tests {
         let detail = serde_json::json!({
             "@odata.type": RECORDING_TYPE,
             "callId": "c",
-            "callRecordingStatus": "failure",
+            "callRecordingStatus": "futureStatus",
         });
         assert_eq!(CallEvent::from_graph(&detail), None);
     }

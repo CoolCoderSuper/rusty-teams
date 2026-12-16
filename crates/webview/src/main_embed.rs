@@ -52,8 +52,22 @@ struct EmbedView {
     webview: ICoreWebView2,
 }
 
+pub enum AppDocument {
+    LoopComponent {
+        account: String,
+    },
+    Local {
+        html: String,
+        reply: Box<dyn Fn(&str) -> Vec<String>>,
+    },
+    Teams {
+        content_url: String,
+    },
+}
+
 struct EmbedState {
     spec: EmbedSpec,
+    app_html: Option<AppDocument>,
     container: HWND,
     view: Option<EmbedView>,
     bounds: Option<EmbedBounds>,
@@ -91,12 +105,29 @@ impl EmbedHost {
     }
 
     pub fn open(&self, spec: EmbedSpec) -> Option<(MainEmbed, UnboundedReceiver<EmbedEvent>)> {
+        self.open_inner(spec, None)
+    }
+
+    pub fn open_app(
+        &self,
+        spec: EmbedSpec,
+        html: AppDocument,
+    ) -> Option<(MainEmbed, UnboundedReceiver<EmbedEvent>)> {
+        self.open_inner(spec, Some(html))
+    }
+
+    fn open_inner(
+        &self,
+        spec: EmbedSpec,
+        app_html: Option<AppDocument>,
+    ) -> Option<(MainEmbed, UnboundedReceiver<EmbedEvent>)> {
         let owner = HWND(spec.parent as *mut _);
         let container = create_container(owner).ok()?;
         follow_owner(owner);
         let (events, receiver) = unbounded_channel();
         let state = Rc::new(RefCell::new(EmbedState {
             spec,
+            app_html,
             container,
             view: None,
             bounds: None,
@@ -208,12 +239,13 @@ fn environment_ready(host: &Rc<HostInner>, environment: Option<ICoreWebView2Envi
 fn create_controller(environment: &ICoreWebView2Environment, embed: &SharedEmbed) {
     let container = embed.borrow().container;
     let target = embed.clone();
+    let host_environment = environment.clone();
     let handler =
         CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |code, controller| {
             let attached = code
                 .and_then(|()| controller.ok_or_else(|| windows::core::Error::from(HRESULT(-1))))
                 .and_then(|controller| {
-                    attach(&target, controller.clone()).inspect_err(|_| unsafe {
+                    attach(&target, controller.clone(), &host_environment).inspect_err(|_| unsafe {
                         let _ = controller.Close();
                     })
                 });
@@ -227,7 +259,11 @@ fn create_controller(environment: &ICoreWebView2Environment, embed: &SharedEmbed
     }
 }
 
-fn attach(embed: &SharedEmbed, controller: ICoreWebView2Controller) -> windows::core::Result<()> {
+fn attach(
+    embed: &SharedEmbed,
+    controller: ICoreWebView2Controller,
+    environment: &ICoreWebView2Environment,
+) -> windows::core::Result<()> {
     let (spec, events, closed) = {
         let state = embed.borrow();
         (state.spec.clone(), state.events.clone(), state.closed)
@@ -248,11 +284,86 @@ fn attach(embed: &SharedEmbed, controller: ICoreWebView2Controller) -> windows::
             })?;
         webview.Settings()?.SetIsStatusBarEnabled(false)?;
     }
-    keep_on_microsoft_hosts(&webview)?;
+    let html = embed.borrow_mut().app_html.take();
+    let account = if let Some(AppDocument::LoopComponent { account }) = &html {
+        Some(account.clone()).filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+    restrict_navigation(&webview, &spec.url, account)?;
     block_app_launch(&webview)?;
     watch_source(&webview, events.clone())?;
     watch_loaded(&webview, events.clone())?;
-    forward_new_windows(&webview, events)?;
+    if matches!(
+        &html,
+        Some(AppDocument::Teams { .. } | AppDocument::Local { .. })
+    ) {
+        guard_tab_popups(&webview, events.clone())?;
+    }
+    if let Some(AppDocument::Teams { content_url }) = html {
+        let script = include_str!("teams_tab.js").replace(
+            "__TAB_URL__",
+            &serde_json::Value::String(content_url).to_string(),
+        );
+        let done = webview2_com::AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(
+            Box::new(|_, _| Ok(())),
+        );
+        unsafe {
+            webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script), &done)?;
+        }
+        crate::host_dialog::on_host_message(
+            &webview,
+            |origin| origin.starts_with("https://teams.cloud.microsoft/v2/"),
+            move |_, message| {
+                if message == "tab-unavailable" {
+                    let _ = events.send(EmbedEvent::TabFailed);
+                }
+            },
+        )?;
+    } else if let Some(AppDocument::Local { html, reply }) = html {
+        crate::host_dialog::serve_host_page(&webview, environment, &spec.url, &html)?;
+        let page = spec.url.clone();
+        crate::host_dialog::on_host_message(
+            &webview,
+            move |origin| origin == page,
+            move |view, raw| {
+                if serde_json::from_str::<serde_json::Value>(&raw).is_ok_and(|v| {
+                    v["kind"] == "sdk"
+                        && v.get("dialogId").is_none()
+                        && v["message"]["func"] == "appInitialization.failure"
+                }) {
+                    let _ = events.send(EmbedEvent::TabFailed);
+                    return;
+                }
+                for reply in reply(&raw) {
+                    if let Ok(directive) = serde_json::from_str::<serde_json::Value>(&reply)
+                        && let Some(url) = directive["url"].as_str()
+                    {
+                        match directive["kind"].as_str() {
+                            Some("openTab") => {
+                                if let Some(url) = app_base::open_link::teams_app_url(url) {
+                                    let _ = events.send(EmbedEvent::NewWindow(url));
+                                }
+                                continue;
+                            }
+                            Some("openExternal") => {
+                                if let Some(url) = app_base::task_dialog::tab::external_url(url) {
+                                    let _ = events.send(EmbedEvent::ExternalLink(url));
+                                }
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
+                    unsafe {
+                        let _ = view.PostWebMessageAsJson(&HSTRING::from(reply));
+                    }
+                }
+            },
+        )?;
+    } else {
+        forward_new_windows(&webview, events)?;
+    }
     embed.borrow_mut().view = Some(EmbedView {
         controller,
         webview: webview.clone(),
@@ -448,16 +559,93 @@ fn watch_source(
     unsafe { webview.add_SourceChanged(&handler, &mut token) }
 }
 
-/// The embed shares the Teams profile and its single sign-on, so it may only show Microsoft pages.
-fn keep_on_microsoft_hosts(webview: &ICoreWebView2) -> windows::core::Result<()> {
-    let handler = NavigationStartingEventHandler::create(Box::new(|_, arguments| {
+// The Office launcher can redirect to a product home without forwarding
+// the account hint. Carry it once, only to the matching first-party home.
+fn office_handoff(initial: &str, destination: &str) -> Option<String> {
+    use session::trusted_url::trusted_https_url;
+    let start = trusted_https_url(initial, &MICROSOFT_HOSTS)?;
+    let slug = start.path().strip_prefix("/launch/")?;
+    if start.host_str()? != "m365.cloud.microsoft"
+        || slug.is_empty()
+        || !slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return None;
+    }
+    let mut dest = trusted_https_url(destination, &MICROSOFT_HOSTS)?;
+    if dest.host_str()? != format!("{slug}.cloud.microsoft")
+        || dest.path() != "/"
+        || dest.query_pairs().any(|(key, _)| key == "login_hint")
+    {
+        return None;
+    }
+    let (_, hint) = start
+        .query_pairs()
+        .find(|(key, value)| key == "login_hint" && !value.is_empty())?;
+    if !dest.query_pairs().any(|(key, _)| key == "auth") {
+        dest.query_pairs_mut().append_pair("auth", "2");
+    }
+    dest.query_pairs_mut().append_pair("login_hint", &hint);
+    Some(dest.to_string())
+}
+
+fn restrict_navigation(
+    webview: &ICoreWebView2,
+    initial: &str,
+    mut account: Option<String>,
+) -> windows::core::Result<()> {
+    let mut initial = Some(initial.to_owned());
+    let handler = NavigationStartingEventHandler::create(Box::new(move |view, arguments| {
         let Some(arguments) = arguments else {
             return Ok(());
         };
         let mut target = PWSTR::null();
         unsafe { arguments.Uri(&mut target) }?;
-        if !is_trusted_https_url(&take_pwstr(target), &MICROSOFT_HOSTS) {
+        let dest = take_pwstr(target);
+        if !is_trusted_https_url(&dest, &MICROSOFT_HOSTS) {
             unsafe { arguments.SetCancel(true) }?;
+        } else if let Some(hint) = account.as_deref()
+            && let Some(mut url) = session::trusted_url::trusted_https_url(&dest, &MICROSOFT_HOSTS)
+            && url.host_str() == Some("login.microsoftonline.com")
+            && url.path().ends_with("/authorize")
+            && url
+                .query_pairs()
+                .any(|(k, v)| k == "redirect_uri" && v.starts_with("https://loop.cloud.microsoft/"))
+            && url
+                .query_pairs()
+                .filter(|(k, _)| k == "prompt")
+                .map(|(_, v)| v)
+                .eq(["select_account"])
+            && !url.query_pairs().any(|(k, _)| k == "login_hint")
+            && let Some(view) = view.as_ref()
+        {
+            // With an active work identity, ask Entra to use that account.
+            // Keep all other prompts and let Entra enforce interactive auth.
+            let pairs: Vec<_> = url
+                .query_pairs()
+                .filter(|(k, _)| k != "prompt")
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+            url.query_pairs_mut()
+                .clear()
+                .extend_pairs(pairs)
+                .append_pair("login_hint", hint);
+            account = None;
+            unsafe {
+                arguments.SetCancel(true)?;
+                view.Navigate(&HSTRING::from(url.as_str()))?;
+            }
+        } else if let Some(start) = initial.as_deref()
+            && dest != start
+            && let Some(view) = view
+        {
+            let next = office_handoff(start, &dest);
+            initial = None;
+            if let Some(next) = next {
+                unsafe {
+                    arguments.SetCancel(true)?;
+                    view.Navigate(&HSTRING::from(next))?;
+                }
+            }
         }
         Ok(())
     }));
@@ -475,6 +663,42 @@ fn watch_loaded(
     }));
     let mut token = 0;
     unsafe { webview.add_NavigationCompleted(&handler, &mut token) }
+}
+
+// A sign-in popup must keep its opener and the WebView cookie store. Let
+// WebView2 create it, but never hand an arbitrary protocol to Windows.
+fn allow_tab_popup(target: &str) -> bool {
+    target == "about:blank"
+        || app_base::task_dialog::tab::external_url(target)
+            .is_some_and(|url| url.starts_with("https://"))
+}
+
+fn guard_tab_popups(
+    webview: &ICoreWebView2,
+    events: UnboundedSender<EmbedEvent>,
+) -> windows::core::Result<()> {
+    let handler = NewWindowRequestedEventHandler::create(Box::new(move |_, arguments| {
+        let Some(arguments) = arguments else {
+            return Ok(());
+        };
+        let mut target = PWSTR::null();
+        unsafe { arguments.Uri(&mut target)? };
+        let target = take_pwstr(target);
+        if allow_tab_popup(&target) {
+            return Ok(());
+        }
+        unsafe { arguments.SetHandled(true)? };
+        if let Some(url) = app_base::open_link::teams_app_url(&target) {
+            let mut initiated = BOOL::default();
+            unsafe { arguments.IsUserInitiated(&mut initiated)? };
+            if initiated.as_bool() {
+                let _ = events.send(EmbedEvent::NewWindow(url));
+            }
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    unsafe { webview.add_NewWindowRequested(&handler, &mut token) }
 }
 
 fn forward_new_windows(
@@ -500,4 +724,45 @@ fn forward_new_windows(
     }));
     let mut token = 0;
     unsafe { webview.add_NewWindowRequested(&handler, &mut token) }
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::{allow_tab_popup, office_handoff};
+
+    #[test]
+    fn tab_popups_keep_web_sign_in_and_reject_non_web_dispatch() {
+        assert!(allow_tab_popup("about:blank"));
+        assert!(allow_tab_popup(
+            "https://login.example.org/oauth?prompt=select_account"
+        ));
+        for target in [
+            "file:///tmp/demo",
+            "custom:open",
+            "javascript:void(0)",
+            "https://user@example.org/",
+            "http://example.org",
+            "https://teams.microsoft.com/l/entity/demo/home",
+        ] {
+            assert!(!allow_tab_popup(target), "{target}");
+        }
+    }
+
+    #[test]
+    fn account_follows_only_the_corresponding_product_home() {
+        let start =
+            "https://m365.cloud.microsoft/launch/sample?auth=2&login_hint=user%40example.invalid";
+        assert_eq!(
+            office_handoff(start, "https://sample.cloud.microsoft/").unwrap(),
+            "https://sample.cloud.microsoft/?auth=2&login_hint=user%40example.invalid"
+        );
+        for dest in [
+            "https://sample.cloud.microsoft/path",
+            "https://other.cloud.microsoft/",
+            "https://sample.cloud.microsoft.example/",
+            "https://sample.cloud.microsoft/?login_hint=other",
+        ] {
+            assert!(office_handoff(start, dest).is_none());
+        }
+    }
 }

@@ -55,7 +55,74 @@ pub fn is_openable_url(raw: &str) -> bool {
     openable_url(raw).is_some()
 }
 
+pub struct TeamsAppHost(pub fn(&str, &mut App) -> bool);
+impl gpui_kit::Global for TeamsAppHost {}
+
+pub const TEAMS_WEB: &str = "https://teams.cloud.microsoft/v2/";
+
+pub fn app_link(app_id: &str) -> Option<String> {
+    if app_id.is_empty()
+        || app_id == "."
+        || app_id == ".."
+        || !app_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-._".contains(&byte))
+    {
+        return None;
+    }
+    Some(format!("https://teams.microsoft.com/l/app/{app_id}"))
+}
+
+/// Only Teams app deep links go to the signed-in host. Never navigate to a
+/// webUrl or task URL supplied in the query string ourselves.
+pub fn teams_app_url(raw: &str) -> Option<String> {
+    let mut url = Url::parse(raw.trim()).ok()?;
+    if !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
+        return None;
+    }
+    let teams = matches!(
+        url.host_str(),
+        Some("teams.microsoft.com" | "teams.cloud.microsoft")
+    );
+    match url.scheme() {
+        "https" if teams => {}
+        "msteams" if teams || url.host().is_none() => {
+            if !url.path().starts_with("/l/") || url.as_str().contains('\\') {
+                return None;
+            }
+            url = Url::parse(&format!(
+                "https://teams.microsoft.com{}",
+                &url[url::Position::BeforePath..]
+            ))
+            .ok()?;
+        }
+        _ => return None,
+    }
+    let path = url.path().trim_end_matches('/');
+    let parts = path.split('/').collect::<Vec<_>>();
+    let app = match parts.as_slice() {
+        ["", "l", "app" | "task", id] => !id.is_empty(),
+        ["", "l", "entity", id, page] => !id.is_empty() && !page.is_empty(),
+        ["", "l", "channel", id, tab] => {
+            !id.is_empty()
+                && (tab.starts_with("tab::") || tab.to_ascii_lowercase().starts_with("tab%3a%3a"))
+        }
+        _ => false,
+    };
+    (app || url.as_str() == TEAMS_WEB).then(|| url.to_string())
+}
+
+pub fn try_open_teams_app(cx: &mut App, raw: &str) -> bool {
+    let Some(host) = cx.try_global::<TeamsAppHost>().map(|host| host.0) else {
+        return false;
+    };
+    teams_app_url(raw).is_some_and(|url| host(&url, cx))
+}
+
 pub fn open_url(cx: &mut App, raw: &str) {
+    if try_open_teams_app(cx, raw) {
+        return;
+    }
     match openable_url(raw) {
         Some(url) => cx.open_url(&url),
         None => crate::diagnostics::record(format!("refused to open a link: {}", scheme_of(raw))),
@@ -71,6 +138,42 @@ fn scheme_of(raw: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_teams_apps_use_the_embedded_host() {
+        for path in [
+            "app/app-id",
+            "entity/id/page?context=%7B%7D",
+            "task/id?url=https%3A%2F%2Fexample.org",
+            "channel/19%3Ac/tab%3A%3At",
+        ] {
+            let expected = format!("https://teams.microsoft.com/l/{path}");
+            for prefix in [
+                "https://teams.microsoft.com",
+                "msteams:",
+                "msteams://teams.microsoft.com",
+            ] {
+                assert_eq!(
+                    teams_app_url(&format!("{prefix}/l/{path}")),
+                    Some(expected.clone())
+                );
+            }
+        }
+        for url in [
+            "https://teams.microsoft.com.example.org/l/app/id",
+            "https://evil@teams.microsoft.com/l/app/id",
+            "https://teams.microsoft.com:81/l/task/id",
+            "msteams://evil.org/l/app/id",
+            "https://teams.microsoft.com/l/chat/0/0",
+            "https://teams.microsoft.com/l/meetup-join/abc",
+            "https://teams.microsoft.com/l/channel/abc/general",
+            "http://teams.microsoft.com/l/app/id",
+        ] {
+            assert_eq!(teams_app_url(url), None, "{url}");
+        }
+        assert!(app_link("../evil").is_none());
+        assert!(app_link("app-id").is_some());
+    }
 
     #[test]
     fn web_mail_and_teams_links_open() {

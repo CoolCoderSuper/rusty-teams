@@ -1,4 +1,4 @@
-(async ({requests, resource, scope, marginMs, concurrency, maxBytes, forceRefresh, nestedApp, tenant}) => {
+(async ({requests, resource, scope, marginMs, concurrency, maxBytes, forceRefresh, nestedApp, tenant, bridgeResult}) => {
   const fresh = (expires) => expires > Date.now() + marginMs;
   const normalize = (value) => value.toLowerCase().replace(/\/\/+(?=[^/]*$)/, '/');
   const covers = (value, name) => value === name || value === name + '.all';
@@ -90,6 +90,7 @@
         form.set('brk_client_id', refreshToken.clientId);
         form.set('redirect_uri', nestedApp.redirectUri);
         form.set('brk_redirect_uri', nestedApp.brokerRedirectUri);
+        if (bridgeResult && nestedApp.claims) form.set('claims', nestedApp.claims);
       }
       try {
         const response = await fetch(`https://login.microsoftonline.com/${tenant || homeTenant(refreshToken) || 'organizations'}/oauth2/v2.0/token`,
@@ -97,6 +98,12 @@
         const answer = await response.json();
         if (!response.ok) { if (!refused()) refreshError = [answer.error || `HTTP ${response.status}`, (answer.error_description || '').split(/\r?\n/)[0]].filter(Boolean).join(': '); continue; }
         const scopes = (answer.scope || '').split(' ');
+        // The MSAL bridge needs the matching ID token and lifetime from this
+        // delegated response. Never assemble it from unrelated cache entries.
+        if (bridgeResult && nestedApp) {
+          if (!answer.id_token || !answer.access_token || !(answer.expires_in > 0)) return {token: null};
+          return {token: answer.access_token, idToken: answer.id_token, expiresIn: Number(answer.expires_in), scopes: answer.scope};
+        }
         cache[cacheKey] = {token: answer.access_token, scopes, expires: Date.now() + answer.expires_in * 1000};
         if (grants(scopes)) { token = answer.access_token; break; }
         if (!refused()) refreshError = `the app is not granted ${scope}`;

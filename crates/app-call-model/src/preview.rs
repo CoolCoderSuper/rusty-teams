@@ -215,9 +215,9 @@ impl CameraPreview {
     }
 
     fn release_capture(&mut self) {
-        if let Some(capture) = self.capture.take() {
-            std::thread::spawn(move || drop(capture));
-        }
+        // Capture::drop registers the stopping thread without joining it.
+        // Publish that stop before the call opens the same device.
+        drop(self.capture.take());
     }
 }
 
@@ -234,6 +234,23 @@ mod tests {
 
     use super::{BackgroundStatus, CameraPreview, frames_per_second};
     use crate::background::{BackgroundLibrary, BackgroundPick};
+
+    #[test]
+    fn release_signals_stop_before_returning() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let (mut preview, _) = CameraPreview::new();
+        let stopped = Arc::new(AtomicBool::new(false));
+        preview.capture = Some(super::Capture::Thread {
+            stop: stopped.clone(),
+            thread: None,
+            release: None,
+        });
+        preview.release_capture();
+        assert!(stopped.load(Ordering::SeqCst));
+    }
 
     fn wait_for_decode(preview: &CameraPreview) {
         let deadline = Instant::now() + Duration::from_secs(5);

@@ -99,11 +99,22 @@ impl CallLauncher {
         }
     }
 
-    pub fn start_video_call(&self, spec: CallSpec) -> CallHandle {
-        match self.engine() {
-            Some(engine) => engine.start_video_call(spec),
-            None => self.start_when_ready(spec, OutgoingKind::Video),
+    pub fn start_video_call(&self, spec: CallSpec, quality: calling::VideoQuality) -> CallHandle {
+        // The first capture must already have the user's quality. Commands
+        // sent after launch are deferred while signaling is in progress.
+        let (handle, control) = calling::call_channel_with_quality(quality);
+        if let Some(engine) = self.engine() {
+            engine.start_call_on(spec, false, true, control);
+        } else {
+            crate::runtime::handle().spawn(queue_outgoing(
+                self.engine.subscribe(),
+                READY_WAIT,
+                spec,
+                OutgoingKind::Video,
+                control,
+            ));
         }
+        handle
     }
 
     pub fn start_consult(&self, spec: CallSpec) -> CallHandle {
@@ -113,8 +124,16 @@ impl CallLauncher {
         }
     }
 
-    pub async fn accept_ring(&self, ring_id: u64, mode: AcceptMode) -> Option<CallHandle> {
-        self.ready_engine().await?.accept_ring(ring_id, mode).await
+    pub async fn accept_ring(
+        &self,
+        ring_id: u64,
+        mode: AcceptMode,
+        quality: calling::VideoQuality,
+    ) -> Option<CallHandle> {
+        self.ready_engine()
+            .await?
+            .accept_ring_with_quality(ring_id, mode, quality)
+            .await
     }
 
     pub fn decline_ring(&self, ring_id: u64) {

@@ -36,6 +36,9 @@ impl RecorderOption {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MeetingCapability {
     pub locked: bool,
+    pub facilitator_enabled: Option<bool>,
+    pub live_notes_enabled: Option<bool>,
+    pub facilitator_speech: Option<bool>,
     pub attendee_mic_off: bool,
     pub attendee_camera_off: bool,
     pub recorder_option: RecorderOption,
@@ -44,11 +47,29 @@ pub struct MeetingCapability {
 }
 
 impl MeetingCapability {
+    pub fn facilitator_active(&self) -> bool {
+        self.facilitator_enabled == Some(true)
+    }
+
+    pub fn live_notes_active(&self) -> bool {
+        self.facilitator_active() && self.live_notes_enabled == Some(true)
+    }
+
     pub fn apply(&mut self, body: &Value) -> bool {
         let Some(capability) = find_key(body, "meetingCapability") else {
             return false;
         };
         let before = *self;
+        let ai = &capability["groupCopilotDetails"];
+        if ai.is_null() && capability.get("groupCopilotDetails").is_some() {
+            self.facilitator_enabled = None;
+            self.live_notes_enabled = None;
+            self.facilitator_speech = None;
+        } else {
+            self.facilitator_enabled = ai["enabled"].as_bool().or(self.facilitator_enabled);
+            self.live_notes_enabled = ai["liveNotesEnabled"].as_bool().or(self.live_notes_enabled);
+            self.facilitator_speech = ai["speechEnabled"].as_bool().or(self.facilitator_speech);
+        }
         if let Some(locked) = capability["lockMeeting"].as_bool() {
             self.locked = locked;
         }
@@ -248,6 +269,24 @@ pub fn lock_body(from: Value, locked: bool, sequence_number: u32) -> Value {
     json!({"from": from, "meetingSettings": {"lockMeeting": locked}, "sequenceNumber": sequence_number})
 }
 
+// Teams starts live notes with Facilitator. Stopping it disables speech
+// but keeps the current live-notes preference. Omit unknown preferences.
+pub fn facilitator_body(
+    from: Value,
+    state: MeetingCapability,
+    start: bool,
+    sequence: u32,
+) -> Value {
+    let mut details = json!({"enabled": start});
+    if let Some(notes) = Some(true).filter(|_| start).or(state.live_notes_enabled) {
+        details["liveNotesEnabled"] = json!(notes);
+    }
+    if let Some(speech) = Some(false).filter(|_| !start).or(state.facilitator_speech) {
+        details["speechEnabled"] = json!(speech);
+    }
+    json!({"from": from, "meetingSettings": {"groupCopilotDetails": details}, "sequenceNumber": sequence})
+}
+
 pub fn role_body(from: Value, mri: &str, role: MeetingRole) -> Value {
     json!({
         "from": from,
@@ -417,6 +456,46 @@ mod tests {
         let own = spotlight_body(from(), 5, "8:orgid:me", "8:orgid:me");
         assert!(own.get("scope").is_none());
         assert!(own.get("to").is_none());
+    }
+
+    #[test]
+    fn speech_alone_is_not_live_notes() {
+        let mut state = MeetingCapability::default();
+        state.apply(&json!({"meetingCapability":{"groupCopilotDetails":{"enabled":true,"speechEnabled":true,"liveNotesEnabled":false}}}));
+        assert!(state.facilitator_active());
+        assert!(!state.live_notes_active());
+        let start = facilitator_body(from(), state, true, 1);
+        assert_eq!(
+            start["meetingSettings"]["groupCopilotDetails"],
+            json!({"enabled":true,"speechEnabled":true,"liveNotesEnabled":true})
+        );
+        state
+            .apply(&json!({"meetingCapability":{"groupCopilotDetails":{"liveNotesEnabled":true}}}));
+        assert!(state.live_notes_active());
+        state.apply(&json!({"meetingCapability":{"groupCopilotDetails":{"enabled":false}}}));
+        assert!(!state.live_notes_active());
+    }
+
+    #[test]
+    fn live_notes_preserve_speech_and_partial_updates() {
+        let mut state = MeetingCapability::default();
+        assert_eq!(
+            facilitator_body(from(), state, true, 3)["meetingSettings"],
+            json!({"groupCopilotDetails":{"enabled":true,"liveNotesEnabled":true}})
+        );
+        assert!(state.apply(&json!({"meetingCapability":{"groupCopilotDetails":{"enabled":true,"speechEnabled":true}}})));
+        assert!(state.apply(
+            &json!({"meetingCapability":{"groupCopilotDetails":{"liveNotesEnabled":true}}})
+        ));
+        assert_eq!(state.facilitator_enabled, Some(true));
+        assert_eq!(
+            facilitator_body(from(), state, true, 4)["meetingSettings"]["groupCopilotDetails"]["speechEnabled"],
+            true
+        );
+        assert_eq!(
+            facilitator_body(from(), state, false, 5)["meetingSettings"],
+            json!({"groupCopilotDetails":{"enabled":false,"liveNotesEnabled":true,"speechEnabled":false}})
+        );
     }
 
     fn capability(mic_off: bool, camera_off: bool) -> MeetingCapability {

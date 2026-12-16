@@ -246,7 +246,7 @@ fn create_window(spec: &DialogSpec) -> windows::core::Result<HWND> {
             &HSTRING::from(spec.title.as_str()),
             match spec.mode {
                 DialogMode::Hosted => DIALOG_STYLE,
-                DialogMode::Call => CALL_STYLE,
+                DialogMode::Call | DialogMode::TeamsApp => CALL_STYLE,
             },
             left,
             top,
@@ -317,11 +317,14 @@ fn attach(
     }
     match page.mode {
         DialogMode::Hosted => {
-            serve_host_page(&webview, environment, &page)?;
+            serve_host_page(&webview, environment, &page.url, &page.html)?;
             let page_url = page.url.clone();
             forward_messages(&webview, id, move |source| source == page_url)?;
             block_app_launch(&webview)?;
             close_on_escape(&controller, window)?;
+        }
+        DialogMode::TeamsApp => {
+            block_app_launch(&webview)?;
         }
         DialogMode::Call => {
             allow_teams_media(&webview)?;
@@ -330,7 +333,10 @@ fn attach(
             forward_messages(&webview, id, is_media_origin)?;
         }
     }
-    forward_new_windows(&webview, id)?;
+    // App authentication popups need the opener relationship and the same profile.
+    if page.mode != DialogMode::TeamsApp {
+        forward_new_windows(&webview, id)?;
+    }
     unsafe {
         controller.SetIsVisible(true)?;
         webview.Navigate(&HSTRING::from(page.url.as_str()))?;
@@ -344,12 +350,13 @@ fn attach(
     Ok(())
 }
 
-fn serve_host_page(
+pub(crate) fn serve_host_page(
     webview: &ICoreWebView2,
     environment: &ICoreWebView2Environment,
-    page: &HostPage,
+    url: &str,
+    html: &str,
 ) -> windows::core::Result<()> {
-    let filter = HSTRING::from(page.url.as_str());
+    let filter = HSTRING::from(url);
     unsafe {
         match webview.cast::<ICoreWebView2_22>() {
             Ok(webview) => webview.AddWebResourceRequestedFilterWithRequestSourceKinds(
@@ -364,7 +371,7 @@ fn serve_host_page(
         }
     }
     let environment = environment.clone();
-    let (url, html) = (page.url.clone(), page.html.clone());
+    let (url, html) = (url.to_owned(), html.to_owned());
     let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, arguments| {
         let Some(arguments) = arguments else {
             return Ok(());
@@ -390,7 +397,17 @@ fn forward_messages(
     id: u64,
     accepts: impl Fn(&str) -> bool + 'static,
 ) -> windows::core::Result<()> {
-    let handler = WebMessageReceivedEventHandler::create(Box::new(move |_, arguments| {
+    on_host_message(webview, accepts, move |_, raw| {
+        emit(id, DialogEvent::Message(raw))
+    })
+}
+
+pub(crate) fn on_host_message(
+    webview: &ICoreWebView2,
+    accepts: impl Fn(&str) -> bool + 'static,
+    receive: impl Fn(&ICoreWebView2, String) + 'static,
+) -> windows::core::Result<()> {
+    let handler = WebMessageReceivedEventHandler::create(Box::new(move |sender, arguments| {
         let Some(arguments) = arguments else {
             return Ok(());
         };
@@ -401,7 +418,9 @@ fn forward_messages(
         }
         let mut message = PWSTR::null();
         if unsafe { arguments.TryGetWebMessageAsString(&mut message) }.is_ok() {
-            emit(id, DialogEvent::Message(take_pwstr(message)));
+            if let Some(sender) = sender {
+                receive(&sender, take_pwstr(message));
+            }
         }
         Ok(())
     }));

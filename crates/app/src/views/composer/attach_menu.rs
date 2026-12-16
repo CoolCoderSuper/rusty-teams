@@ -284,48 +284,109 @@ impl Composer {
         cx.notify();
     }
 
-    fn attach_cloud_file(&mut self, file: CloudFile, window: &mut Window, cx: &mut Context<Self>) {
+    fn attach_cloud_files(
+        &mut self,
+        files: Vec<CloudFile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.close_attach_menu(window, cx);
-        let state = self.app.read(cx);
-        if state.mode.demo {
-            let reference = FileReference {
-                attachment_id: uuid::Uuid::new_v4().to_string(),
-                content_url: file.web_url.clone(),
-                name: file.name.clone(),
-            };
-            self.tray.add_cloud_file(file.name, file.size, reference);
-            self.schedule_draft_save(cx);
-            cx.notify();
+        if self.editing.is_some() || files.is_empty() {
             return;
         }
-        let (Some(engine), Some(conversation_id)) =
+        let state = self.app.read(cx);
+        let demo = state.mode.demo;
+        let engine = state.engine.clone();
+        if !demo && (engine.is_none() || self.conversation_id.as_deref().is_none_or(str::is_empty))
+        {
+            return;
+        }
+        let names: Vec<_> = files.iter().map(|file| file.name.clone()).collect();
+        // Reserve the whole selection in order, before any asynchronous work.
+        let ids = self.tray.add_pending(&names);
+        for (id, file) in ids.into_iter().zip(files) {
+            if demo {
+                let reference = FileReference {
+                    attachment_id: uuid::Uuid::new_v4().to_string(),
+                    content_url: file.web_url,
+                    name: file.name,
+                };
+                self.tray.finish_cloud_file(id, file.size, None, reference);
+                continue;
+            }
+            let Some(engine) = engine.clone() else {
+                continue;
+            };
+            let size = file.size;
+            let name = file.name.clone();
+            let receiver = runtime::spawn(async move { engine.prepare_cloud_file(&file).await });
+            cx.spawn(async move |this, cx| {
+                let result = receiver.await;
+                this.update(cx, |this, cx| {
+                    // IDs are monotonic across clear/remove and conversation switches.
+                    if !this.tray.is_reading(id) {
+                        return;
+                    }
+                    match result {
+                        Ok(Ok((source, reference))) => {
+                            this.tray
+                                .finish_cloud_file(id, size, Some(source), reference);
+                        }
+                        _ => this.tray.fail_reading(
+                            id,
+                            tr_with("composer.attach.attach_failed", &[("name", name.as_str())]),
+                        ),
+                    }
+                    this.schedule_draft_save(cx);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        self.schedule_draft_save(cx);
+        cx.notify();
+    }
+
+    /// Continue the same Send only if the original draft and destination are still current.
+    pub(super) fn share_cloud_before_send(
+        &mut self,
+        outgoing: &super::Outgoing,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let state = self.app.read(cx);
+        if state.mode.demo || state.mode.read_only {
+            return false;
+        }
+        let (Some(engine), Some(destination)) =
             (state.engine.clone(), self.conversation_id.clone())
         else {
-            return;
+            return false;
         };
-        let task_file = file.clone();
-        let receiver =
-            runtime::spawn(
-                async move { engine.attach_cloud_file(&conversation_id, &task_file).await },
-            );
-        cx.spawn(async move |this, cx| {
-            let attached = receiver.await;
-            this.update(cx, |this, cx| {
-                match attached {
-                    Ok(Ok(reference)) => {
-                        this.tray.add_cloud_file(file.name, file.size, reference);
-                        this.schedule_draft_save(cx);
-                    }
-                    _ => this.tray.set_notice(tr_with(
-                        "composer.attach.attach_failed",
-                        &[("name", file.name.as_str())],
-                    )),
+        let Some((id, file)) = self.tray.begin_cloud_share() else {
+            return false;
+        };
+        let sent_draft = outgoing.clone();
+        let chat = destination.clone();
+        let receiver = runtime::spawn(async move { engine.share_cloud_file(&chat, &file).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = receiver.await.ok().and_then(Result::ok);
+            this.update_in(cx, |this, window, cx| {
+                if this.conversation_id.as_ref() != Some(&destination) {
+                    return;
+                }
+                let unchanged = this.compose(cx) == sent_draft;
+                if this.tray.finish_cloud_share(id, outcome) && unchanged {
+                    this.submit_current(window, cx);
                 }
                 cx.notify();
             })
             .ok();
         })
         .detach();
+        cx.notify();
+        true
     }
 
     fn open_cloud_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -341,9 +402,7 @@ impl Composer {
                     CloudPickerEvent::Close => Vec::new(),
                 };
                 this.cloud_picker = None;
-                for file in files {
-                    this.attach_cloud_file(file, window, cx);
-                }
+                this.attach_cloud_files(files, window, cx);
                 this.focus(window, cx);
                 cx.notify();
             },
@@ -526,7 +585,7 @@ impl Composer {
                     })),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.attach_cloud_file(picked.clone(), window, cx)
+                this.attach_cloud_files(vec![picked.clone()], window, cx)
             }))
     }
 }

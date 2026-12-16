@@ -710,6 +710,26 @@ impl Signaling {
         locked: bool,
     ) -> Result<u16> {
         let body = organizer::lock_body(from.wire(), locked, self.next_state_sequence());
+        self.update_meeting_settings(conversation, body).await
+    }
+
+    pub async fn set_facilitator(
+        &self,
+        conversation: &Conversation,
+        from: &Participant,
+        state: organizer::MeetingCapability,
+        start: bool,
+    ) -> Result<u16> {
+        let body =
+            organizer::facilitator_body(from.wire(), state, start, self.next_state_sequence());
+        self.update_meeting_settings(conversation, body).await
+    }
+
+    async fn update_meeting_settings(
+        &self,
+        conversation: &Conversation,
+        body: Value,
+    ) -> Result<u16> {
         self.send(
             "PUT updateMeetingSettings",
             Method::Put,

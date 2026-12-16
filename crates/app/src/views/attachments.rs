@@ -369,6 +369,86 @@ fn play_badge() -> Div {
         )
 }
 
+#[cfg(any(windows, test))]
+fn loop_viewport() -> Div {
+    // The inner scrollbar handles the wheel first. Stop it here so the
+    // timeline never consumes the same gesture, even at either end.
+    div()
+        .relative()
+        .w_full()
+        .h(px(330.))
+        .flex_none()
+        .overflow_hidden()
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+}
+
+#[cfg(windows)]
+fn loop_card(card: &FileCard, id: String, url: String) -> AnyElement {
+    let label = if card.name.trim().is_empty() {
+        kind_description(FileKind::Loop)
+    } else {
+        card.name.clone()
+    };
+    let open_url = url.clone();
+    let key = SharedString::from(id);
+    let header = h_flex()
+        .id(ElementId::Name(key.clone()))
+        .w_full()
+        .h(px(40.))
+        .flex_none()
+        .px(px(22.))
+        .gap(px(8.))
+        .items_center()
+        .cursor_pointer()
+        .hover(|header| header.bg(theme::row_hover()))
+        .child(file_badge(FileKind::Loop, 20.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::text())
+                .child(inline_video::LoopTitle {
+                    key: key.clone(),
+                    url: url.clone(),
+                    fallback: label,
+                }),
+        )
+        .child(inline_video::LoopEdit {
+            key: key.clone(),
+            url: url.clone(),
+        })
+        .child(icon(IconName::ExternalLink, 15., theme::text_muted()))
+        .tooltip(|window, cx| Tooltip::new(tr("text_viewer.open_in_browser")).build(window, cx))
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            app_base::open_link::open_url(cx, &open_url);
+        });
+    v_flex()
+        .w(px(960.))
+        .min_w_0()
+        .max_w_full()
+        .rounded(px(12.))
+        .overflow_hidden()
+        .bg(theme::surface())
+        .child(header)
+        .child(
+            loop_viewport()
+                .child(inline_video::LoopBody {
+                    key: key.clone(),
+                    url: url.clone(),
+                })
+                .child(inline_video::loop_slot(
+                    key,
+                    url,
+                    super::shell::app_pane::overlay,
+                )),
+        )
+        .into_any_element()
+}
+
 fn file_view(
     card: &FileCard,
     id: String,
@@ -376,6 +456,14 @@ fn file_view(
     actions: Option<&FileActions>,
     directory: &Directory,
 ) -> AnyElement {
+    #[cfg(windows)]
+    if card.kind == FileKind::Loop
+        && actions.is_some()
+        && inline_video::available()
+        && let Some(url) = inline_video::loop_url(&card.open_url)
+    {
+        return loop_card(card, id, url);
+    }
     let badge = file_badge(card.kind, FILE_BADGE_SIZE);
     let url = card.open_url.clone();
     let preview_file = actions.map(|actions| actions.preview.clone());
@@ -598,6 +686,10 @@ pub fn attachments_view(
         v_flex()
             .gap(px(6.))
             .items_start()
+            .when(
+                files.iter().any(|card| card.kind == FileKind::Loop),
+                |view| view.w_full().min_w_0(),
+            )
             .children(unplaced_images.into_iter().map(|(index, image)| {
                 image_view(
                     image,
@@ -633,6 +725,83 @@ mod tests {
     use crate::render::{Block, TableCell};
     use crate::rows::LocalImage;
     use teams_core::{FileCard, FileKind, ImageRef};
+
+    #[gpui_kit::test]
+    fn loop_scroll_stays_inside_the_card_even_at_the_edges(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::scroll::ScrollableElement as _;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::*;
+
+        struct Chat {
+            outer: ScrollHandle,
+            notes: ScrollHandle,
+        }
+        impl Render for Chat {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .id("chat")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.outer)
+                    .child(
+                        super::loop_viewport()
+                            .debug_selector(|| "loop-card".into())
+                            .child(
+                                div()
+                                    .size_full()
+                                    .overflow_y_scrollbar()
+                                    .track_scroll(&self.notes)
+                                    .child(div().h(px(1000.))),
+                            ),
+                    )
+                    .child(div().h(px(2000.)))
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let outer = ScrollHandle::new();
+        let notes = ScrollHandle::new();
+        let (window, _) = cx.update(|cx| {
+            crate::theme::apply(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| Chat {
+                    outer: outer.clone(),
+                    notes: notes.clone(),
+                })
+            })
+            .unwrap()
+        });
+        let mut visual = VisualTestContext::from_window(window, cx);
+        let draw = |visual: &mut VisualTestContext| {
+            visual.run_until_parked();
+            visual.update(|window, cx| window.render_frame(cx));
+        };
+        draw(&mut visual);
+        let card = visual.debug_bounds("loop-card").unwrap();
+        let mut wheel = |position, dy| {
+            visual.simulate_event(ScrollWheelEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                ..Default::default()
+            });
+            draw(&mut visual);
+        };
+        let outside = card.center() + point(px(0.), px(180.));
+        wheel(outside, -40.);
+        let chat_y = outer.offset().y;
+        assert!(chat_y < px(0.));
+        wheel(card.center(), -120.);
+        let down = notes.offset().y;
+        assert!(down < px(0.));
+        assert_eq!(outer.offset().y, chat_y);
+        wheel(card.center(), 60.);
+        assert!(notes.offset().y > down);
+        assert_eq!(outer.offset().y, chat_y);
+        for delta in [1500., 120., -1500., -120.] {
+            wheel(card.center(), delta);
+            assert_eq!(outer.offset().y, chat_y);
+        }
+    }
 
     fn image_ref(url: &str) -> ImageRef {
         ImageRef {

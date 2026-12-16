@@ -142,7 +142,11 @@ pub enum EngineEvent {
 }
 
 enum RingCommand {
-    Accept(AcceptMode, oneshot::Sender<Option<CallHandle>>),
+    Accept(
+        AcceptMode,
+        crate::VideoQuality,
+        oneshot::Sender<Option<CallHandle>>,
+    ),
     Decline,
     Drop,
 }
@@ -437,6 +441,16 @@ impl CallEngine {
     }
 
     pub async fn accept_ring(&self, ring_id: u64, mode: AcceptMode) -> Option<CallHandle> {
+        self.accept_ring_with_quality(ring_id, mode, Default::default())
+            .await
+    }
+
+    pub async fn accept_ring_with_quality(
+        &self,
+        ring_id: u64,
+        mode: AcceptMode,
+        quality: crate::VideoQuality,
+    ) -> Option<CallHandle> {
         let commands = self
             .inner
             .rings
@@ -445,7 +459,9 @@ impl CallEngine {
             .get(&ring_id)
             .cloned()?;
         let (answer, handle) = oneshot::channel();
-        commands.send(RingCommand::Accept(mode, answer)).ok()?;
+        commands
+            .send(RingCommand::Accept(mode, quality, answer))
+            .ok()?;
         handle.await.ok().flatten()
     }
 
@@ -650,7 +666,7 @@ async fn ring_task(
                 }
             }
             command = commands.recv() => match command {
-                Some(RingCommand::Accept(_, answer)) if answer.is_closed() => {
+                Some(RingCommand::Accept(_, _, answer)) if answer.is_closed() => {
                     if let Some(call_leg) = attached.links.get("callLeg")
                         && let Err(error) = signaling.decline(call_leg).await
                     {
@@ -658,8 +674,8 @@ async fn ring_task(
                     }
                     break;
                 }
-                Some(RingCommand::Accept(accept, answer)) => {
-                    let (handle, control) = call_channel();
+                Some(RingCommand::Accept(accept, quality, answer)) => {
+                    let (handle, control) = crate::call_channel_with_quality(quality);
                     let incoming = IncomingCall {
                         accept,
                         notification,

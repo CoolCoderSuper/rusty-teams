@@ -1,3 +1,5 @@
+#[cfg(windows)]
+pub(super) mod app_pane;
 pub(crate) mod chat_list_resize;
 mod team_keys;
 
@@ -110,6 +112,8 @@ impl Global for UserInputHandle {}
 pub fn install_globals(state: &Entity<AppState>, user_input: Arc<UserInput>, cx: &mut App) {
     cx.set_global(crate::app_state::AppHandle(state.clone()));
     cx.set_global(UserInputHandle(user_input));
+    #[cfg(windows)]
+    cx.set_global(app_base::open_link::TeamsAppHost(open_teams_app));
     cx.set_global(RenderHooks {
         open_profile_link: super::profile_card::open_profile_link,
         jump_to_quoted,
@@ -128,7 +132,39 @@ fn copy_link(url: &str, cx: &mut App) {
     }
 }
 
+#[cfg(windows)]
+fn open_teams_app(url: &str, cx: &mut App) -> bool {
+    if url != app_base::open_link::TEAMS_WEB && crate::inline_video::available() {
+        return app_pane::open(url, tr("rail.apps"), cx);
+    }
+    open_web_window(url, cx)
+}
+
+#[cfg(windows)]
+fn open_web_window(url: &str, cx: &mut App) -> bool {
+    let Some(host) = cx
+        .try_global::<crate::app_state::AppHandle>()
+        .and_then(|app| app.0.read(cx).task_dialog_host.clone())
+    else {
+        return false;
+    };
+    let _ = host.open_dialog(webview::DialogSpec {
+        mode: webview::DialogMode::TeamsApp,
+        title: format!("{} – Rusty Teams", tr("rail.apps")),
+        width: 1200,
+        height: 820,
+        background: crate::theme::background_hex(),
+        owner: None,
+        page_url: url.to_owned(),
+        page_html: String::new(),
+    });
+    true
+}
+
 fn open_link(url: &str, cx: &mut App) {
+    if app_base::open_link::try_open_teams_app(cx, url) {
+        return;
+    }
     if let Some(handle) = cx.try_global::<crate::app_state::AppHandle>() {
         let text = opening_link_text(url);
         let browser = crate::external_browser::load(&handle.0.read(cx).store);
@@ -501,6 +537,9 @@ impl AppShell {
             |this, _, event: &SidebarEvent, window, cx| match event {
                 SidebarEvent::RestoreFocus => this.restore_focus(window, cx),
                 SidebarEvent::TabChanged => {
+                    crate::inline_video::leave_conversation(window, cx);
+                    #[cfg(windows)]
+                    app_pane::dismiss(cx);
                     this.save_view_soon(cx);
                     this.restored_tab_unseen = false;
                     if this.sidebar.read(cx).tab() == SidebarTab::Calendar {
@@ -528,6 +567,8 @@ impl AppShell {
                     this.focus_opened_quick_view(window, cx);
                 }
                 if matches!(event, AppEvent::Selection) {
+                    #[cfg(windows)]
+                    app_pane::dismiss(cx);
                     this.save_view_soon(cx);
                     this.leave_calendar_on_selection(cx);
                     this.reopen_restored_thread(window, cx);
@@ -1439,6 +1480,10 @@ impl AppShell {
             .list_drag
             .map_or(self.state.read(cx).chat_list_width, |drag| drag.width)
             .shown(window_width);
+        #[cfg(windows)]
+        let app = app_pane::render(window, cx);
+        #[cfg(windows)]
+        let show_sidebar = show_sidebar && app.is_none();
         let islands = h_flex()
             .debug_selector(|| "shell/islands".into())
             .flex_1()
@@ -1461,6 +1506,8 @@ impl AppShell {
                 },
             ))
             .child(match () {
+                #[cfg(windows)]
+                _ if app.is_some() => app.unwrap(),
                 _ if calls_open => self
                     .calls_page
                     .clone()
@@ -1509,6 +1556,11 @@ impl Render for AppShell {
         .filter(|open| *open)
         .count();
         elevation::set_app_modal_layers(window, open_dialogs, cx);
+        #[cfg(windows)]
+        app_pane::set_obscured(
+            open_dialogs > 0 || self.switcher.is_some() || self.lightbox.is_some(),
+            cx,
+        );
         if open_dialogs > 0 {
             crate::inline_video::stop(cx);
         }
@@ -1551,6 +1603,20 @@ impl Render for AppShell {
         let state = self.state.read(cx);
         let quick_view_open = chats_tab && state.quick_view.is_some();
         let manage_team_open = !calendar_tab && !calls_tab && state.manage_team.is_some();
+        #[cfg(windows)]
+        crate::inline_video::obscure_loops(
+            window,
+            open_dialogs > 0
+                || self.switcher.is_some()
+                || self.lightbox.is_some()
+                || app_pane::overlay(cx).0
+                || calendar_open
+                || calls_open
+                || manage_team_open
+                || quick_view_open,
+            cx,
+        );
+        let state = self.state.read(cx);
         let banner = state
             .connection_banner_text()
             .filter(|_| !self.splash.is_up())

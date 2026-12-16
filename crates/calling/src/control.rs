@@ -80,6 +80,7 @@ pub enum CallCommand {
         mri: String,
     },
     SetLock(bool),
+    SetFacilitator(bool),
     SetRole {
         mri: String,
         role: MeetingRole,
@@ -236,10 +237,17 @@ pub struct CallControl {
     deferred: Vec<CallCommand>,
     /// Commands already taken out of the channel, in the order they came.
     seen: Vec<CallCommand>,
+    pub(crate) initial_video_quality: crate::video_quality::VideoQuality,
     pub video: Arc<VideoHub>,
 }
 
 pub fn call_channel() -> (CallHandle, CallControl) {
+    call_channel_with_quality(Default::default())
+}
+
+pub fn call_channel_with_quality(
+    initial_video_quality: crate::VideoQuality,
+) -> (CallHandle, CallControl) {
     let (command_sender, command_receiver) = unbounded_channel();
     let (update_sender, update_receiver) = unbounded_channel();
     let video = VideoHub::new(update_sender.clone());
@@ -255,6 +263,7 @@ pub fn call_channel() -> (CallHandle, CallControl) {
             updates: update_sender,
             deferred: Vec::new(),
             seen: Vec::new(),
+            initial_video_quality,
             video,
         },
     )
@@ -387,6 +396,17 @@ impl CallControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initial_camera_quality_is_available_before_any_commands() {
+        let (_handle, mut control) = call_channel_with_quality(crate::VideoQuality::P1080);
+        assert_eq!(control.initial_video_quality, crate::VideoQuality::P1080);
+        assert_eq!(control.try_recv_command(), None);
+        assert_eq!(
+            call_channel().1.initial_video_quality,
+            crate::VideoQuality::Auto
+        );
+    }
 
     #[test]
     fn setup_takes_the_latest_background_without_reordering_other_commands() {

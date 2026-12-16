@@ -35,7 +35,6 @@ pub struct RecordingCard {
     pub duration: Option<String>,
     pub url: Option<String>,
     pub thumbnail: Option<ImageRef>,
-    pub transcript: bool,
     pub expires_in_days: Option<i64>,
 }
 
@@ -44,7 +43,40 @@ pub struct RecordingCard {
 pub struct RecapCard {
     pub title: String,
     pub date_line: String,
-    pub recording: RecordingCard,
+    pub call_id: String,
+    pub started_at: DateTime<Utc>,
+    pub ended_at: DateTime<Utc>,
+    pub recording: Option<RecordingCard>,
+    pub recording_failed: bool,
+    pub transcript: bool,
+    pub speakers: Option<usize>,
+    pub files: Vec<teams_core::FileCard>,
+}
+
+impl RecapCard {
+    pub fn pending_deadline(&self) -> Option<DateTime<Utc>> {
+        // A slow upload may still finish. After an hour show a retryable
+        // delay instead of claiming the recording is still saving.
+        if self.recording.is_some() || self.recording_failed {
+            return None;
+        }
+        self.ended_at.checked_add_signed(chrono::Duration::hours(1))
+    }
+
+    pub fn recording_issue(&self, now: DateTime<Utc>) -> Option<&'static str> {
+        if self.recording.is_some() {
+            None
+        } else if self.recording_failed {
+            Some("state.call.title_recording_failed")
+        } else if self
+            .pending_deadline()
+            .is_none_or(|deadline| deadline <= now)
+        {
+            Some("state.call.recording_delayed")
+        } else {
+            None
+        }
+    }
 }
 
 /// A meeting or recording event as Teams draws it: one muted line, icon in the avatar column.
@@ -81,6 +113,15 @@ pub struct MeetingInfo {
     pub title: Option<String>,
     pub slots: Vec<MeetingSlot>,
     pub expiry_days: HashMap<String, i64>,
+    pub summaries: HashMap<String, RecordingSummary>,
+    pub recording_urls: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RecordingSummary {
+    pub duration_seconds: Option<u64>,
+    pub transcript: bool,
+    pub speakers: Option<usize>,
 }
 
 pub struct CallNames<'a> {
@@ -150,6 +191,8 @@ pub struct CallTimeline {
     started_at: HashMap<String, DateTime<Utc>>,
     ended_at: HashMap<String, DateTime<Utc>>,
     saved: HashMap<String, SavedRecording>,
+    recorded: HashSet<String>,
+    failed: HashSet<String>,
 }
 
 impl CallTimeline {
@@ -197,6 +240,8 @@ impl CallTimeline {
         let mut started_at = HashMap::new();
         let mut ended_at = HashMap::new();
         let mut saved = HashMap::new();
+        let mut recorded = HashSet::new();
+        let mut failed = HashSet::new();
         for (event, record) in events.iter().zip(records) {
             let Some(event) = event else {
                 continue;
@@ -209,6 +254,16 @@ impl CallTimeline {
                 }
                 CallPhase::Ended => {
                     ended_at.insert(event.call_id.clone(), record.created_at);
+                }
+                CallPhase::RecordingStarted | CallPhase::RecordingStopped => {
+                    recorded.insert(event.call_id.clone());
+                    if event.phase == CallPhase::RecordingStarted {
+                        failed.remove(&event.call_id);
+                    }
+                }
+                CallPhase::RecordingFailed => {
+                    recorded.insert(event.call_id.clone());
+                    failed.insert(event.call_id.clone());
                 }
                 CallPhase::RecordingSaved => {
                     saved.insert(
@@ -230,6 +285,8 @@ impl CallTimeline {
             started_at,
             ended_at,
             saved,
+            recorded,
+            failed,
         }
     }
 
@@ -266,7 +323,10 @@ impl CallTimeline {
         if ended.phase != CallPhase::Ended || ended.call_type != CallType::Meeting {
             return None;
         }
-        let saved = self.saved.get(&ended.call_id)?;
+        let saved = self.saved.get(&ended.call_id);
+        if saved.is_none() && !self.recorded.contains(&ended.call_id) {
+            return None;
+        }
         let started_at = self
             .started_at
             .get(&ended.call_id)
@@ -277,22 +337,27 @@ impl CallTimeline {
                     .map(|seconds| ended_at - chrono::Duration::seconds(seconds as i64))
             })
             .unwrap_or(ended_at);
-        let recording = recording_card(
-            &saved.event,
-            &saved.message_id,
-            self.has_transcript(&ended.call_id),
-            clock.meeting,
-        )?;
+        let recording =
+            saved.and_then(|saved| recording_card(&saved.event, &saved.message_id, clock.meeting));
         let title = clock
             .meeting
             .title
             .clone()
             .filter(|title| !title.trim().is_empty())
-            .or_else(|| saved.event.recording.as_ref()?.title())
+            .or_else(|| saved?.event.recording.as_ref()?.title())
             .unwrap_or_else(|| app_base::ui_locale::tr("state.call.meeting"));
+        let summary = saved.and_then(|saved| clock.meeting.summaries.get(&saved.message_id));
         Some(RecapCard {
             title,
+            call_id: ended.call_id.clone(),
+            started_at,
+            ended_at,
+            files: Vec::new(),
+            transcript: self.has_transcript(&ended.call_id)
+                || summary.is_some_and(|s| s.transcript),
+            speakers: summary.and_then(|s| s.speakers),
             date_line: recap_date_line(started_at, ended_at, clock),
+            recording_failed: recording.is_none() && self.failed.contains(&ended.call_id),
             recording,
         })
     }
@@ -319,20 +384,21 @@ fn recap_date_line(
     format!(
         "{} - {}",
         recap_start_label(clock.offset.at(slot.start)),
-        clock
-            .offset
-            .at(slot.end)
-            .format(app_base::format::clock_format())
+        recap_time(clock.offset.at(slot.end))
     )
 }
 
-/// "Thursday, 16. November 2026 14:30" in the app language and regional format.
+fn recap_time(time: DateTime<FixedOffset>) -> String {
+    time.format(format::clock_format())
+        .to_string()
+        .to_ascii_lowercase()
+}
+
 fn recap_start_label(start: DateTime<FixedOffset>) -> String {
     format!(
-        "{}, {} {}",
-        format::weekday_name(start.weekday(), format::WeekdayWidth::Full),
+        "{} {}",
         format::long_date_label(start.date_naive()),
-        start.format(format::clock_format())
+        recap_time(start)
     )
 }
 
@@ -369,17 +435,21 @@ fn participants(event: &CallEvent, names: &CallNames) -> Vec<CallParticipant> {
 fn recording_card(
     event: &CallEvent,
     message_id: &str,
-    transcript: bool,
     meeting: &MeetingInfo,
 ) -> Option<RecordingCard> {
-    let recording = event.recording.as_ref()?;
+    let mut recording = event.recording.clone()?;
+    if recording.url.as_deref().is_none_or(str::is_empty) {
+        recording.url = meeting.recording_urls.get(message_id).cloned();
+    }
     Some(RecordingCard {
         message_id: message_id.to_owned(),
-        duration: event
-            .duration_seconds
+        duration: meeting
+            .summaries
+            .get(message_id)
+            .and_then(|s| s.duration_seconds)
+            .or(event.duration_seconds)
             .filter(|seconds| *seconds > 0)
             .map(duration_text),
-        url: recording.url.clone(),
         thumbnail: recording.thumbnail_url().map(|url| ImageRef {
             id: format!("recording-{message_id}"),
             url,
@@ -387,7 +457,7 @@ fn recording_card(
             height: None,
             alt: None,
         }),
-        transcript,
+        url: recording.url,
         expires_in_days: meeting.expiry_days.get(message_id).copied(),
     })
 }
@@ -506,6 +576,7 @@ fn event_title(event: &CallEvent, missed: bool) -> String {
         (CallPhase::RecordingStarted, _) => "state.call.title_recording_started",
         (CallPhase::RecordingStopped, _) => "state.call.title_recording_stopped",
         (CallPhase::RecordingSaved, _) => "state.call.title_recording_ready",
+        (CallPhase::RecordingFailed, _) => "state.call.title_recording_failed",
         (CallPhase::TranscriptStarted, _) => "state.call.title_transcript_started",
     })
 }
@@ -680,9 +751,13 @@ pub fn call_card(
             (true, _, _) => CallIcon::Missed,
             (false, CallPhase::RecordingStarted, _) => CallIcon::Record,
             (false, CallPhase::RecordingSaved, _) => CallIcon::Saved,
-            (false, CallPhase::RecordingStopped | CallPhase::TranscriptStarted, _) => {
-                CallIcon::RecordStop
-            }
+            (
+                false,
+                CallPhase::RecordingStopped
+                | CallPhase::RecordingFailed
+                | CallPhase::TranscriptStarted,
+                _,
+            ) => CallIcon::RecordStop,
             (false, _, CallType::Meeting) => CallIcon::Video,
             (false, _, CallType::Call) => CallIcon::Call,
         },
@@ -838,13 +913,107 @@ mod tests {
     }
 
     #[test]
+    fn recorded_meeting_shows_a_pending_card_until_the_save_event() {
+        let mut records = fixture_records();
+        records.pop();
+        let pending = cards(&records, &MeetingInfo::default());
+        let recap = pending.iter().find_map(|card| card.recap.as_ref()).unwrap();
+        assert!(recap.recording.is_none());
+        assert!(recap.started_at < recap.ended_at);
+        assert_eq!(recap.recording_issue(recap.ended_at), None);
+        assert_eq!(
+            recap.recording_issue(recap.ended_at + chrono::Duration::hours(1)),
+            Some("state.call.recording_delayed")
+        );
+        records.retain(|record| {
+            !teams_core::call_event(record).is_some_and(|event| event.is_recording())
+        });
+        assert!(
+            cards(&records, &MeetingInfo::default())
+                .iter()
+                .all(|card| card.recap.is_none())
+        );
+    }
+
+    #[test]
+    fn failure_ends_saving_and_a_late_success_overrides_it() {
+        let mut records = fixture_records();
+        let saved = records.pop().unwrap();
+        let mut failure = saved.clone();
+        failure.message_id = "failure".into();
+        let mut event = teams_core::call_event(&saved).unwrap();
+        event.phase = CallPhase::RecordingFailed;
+        failure.call_event_json = Some(event.to_json());
+        records.push(failure);
+        let recap = |records: &[MessageRecord]| {
+            cards(records, &MeetingInfo::default())
+                .into_iter()
+                .find_map(|card| card.recap)
+                .unwrap()
+        };
+        let failed = recap(&records);
+        assert_eq!(failed.pending_deadline(), None);
+        assert_eq!(
+            failed.recording_issue(failed.ended_at),
+            Some("state.call.title_recording_failed")
+        );
+        records.push(saved);
+        let ready = recap(&records);
+        assert!(ready.recording.is_some());
+        assert_eq!(
+            ready.recording_issue(ready.ended_at + chrono::Duration::days(1)),
+            None
+        );
+    }
+
+    #[test]
+    fn missing_recording_link_uses_only_its_own_message_id() {
+        let mut saved = event(CallPhase::RecordingSaved, CallType::Meeting, "m");
+        saved.recording = Some(teams_core::Recording {
+            name: None,
+            url: None,
+            organizer_id: None,
+        });
+        let mut meeting = MeetingInfo::default();
+        let url = "https://example.sharepoint.com/recording.mp4";
+        meeting.recording_urls.insert("one".into(), url.into());
+        assert_eq!(
+            recording_card(&saved, "one", &meeting)
+                .unwrap()
+                .url
+                .as_deref(),
+            Some(url)
+        );
+        assert!(
+            recording_card(&saved, "two", &meeting)
+                .unwrap()
+                .url
+                .is_none()
+        );
+    }
+
+    #[test]
     fn ended_meeting_carries_the_recap_card_of_its_recording() {
-        let records = fixture_records();
+        let mut records = fixture_records();
+        // A processed transcript may exist without a live transcription notice.
+        records.retain(|r| {
+            !teams_core::call_event(r)
+                .is_some_and(|event| event.phase == CallPhase::TranscriptStarted)
+        });
         let saved_id = records.last().unwrap().message_id.clone();
         let meeting = MeetingInfo {
             title: Some("Weekly sync".to_owned()),
+            recording_urls: HashMap::new(),
             slots: Vec::new(),
             expiry_days: HashMap::from([(saved_id.clone(), 56)]),
+            summaries: HashMap::from([(
+                saved_id.clone(),
+                RecordingSummary {
+                    duration_seconds: Some(813),
+                    transcript: true,
+                    speakers: Some(2),
+                },
+            )]),
         };
         let shown = cards(&records, &meeting);
         let ended = shown
@@ -853,13 +1022,14 @@ mod tests {
             .unwrap();
         let recap = ended.recap.as_ref().unwrap();
         assert_eq!(recap.title, "Weekly sync");
-        assert_eq!(recap.recording.message_id, saved_id);
-        assert_eq!(recap.recording.duration.as_deref(), Some("13m 34s"));
-        assert_eq!(recap.recording.expires_in_days, Some(56));
-        assert!(recap.recording.transcript);
+        let recording = recap.recording.as_ref().unwrap();
+        assert_eq!(recording.message_id, saved_id);
+        assert_eq!(recording.duration.as_deref(), Some("13m 33s"));
+        assert_eq!(recording.expires_in_days, Some(56));
+        assert!(recap.transcript);
+        assert_eq!(recap.speakers, Some(2));
         assert!(
-            recap
-                .recording
+            recording
                 .thumbnail
                 .as_ref()
                 .unwrap()
@@ -891,7 +1061,7 @@ mod tests {
                 },
             )
         };
-        assert_eq!(clock(&meeting), "Thursday, 15 October 2026 11:46 - 11:55");
+        assert_eq!(clock(&meeting), "15 October 2026 11:46 - 11:55");
         meeting.slots = vec![
             MeetingSlot {
                 start: Utc.with_ymd_and_hms(2026, 10, 14, 9, 45, 0).unwrap(),
@@ -902,7 +1072,7 @@ mod tests {
                 end: Utc.with_ymd_and_hms(2026, 10, 15, 10, 0, 0).unwrap(),
             },
         ];
-        assert_eq!(clock(&meeting), "Thursday, 15 October 2026 11:45 - 12:00");
+        assert_eq!(clock(&meeting), "15 October 2026 11:45 - 12:00");
     }
 
     #[test]

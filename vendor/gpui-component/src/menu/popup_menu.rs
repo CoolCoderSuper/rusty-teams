@@ -455,6 +455,17 @@ pub struct PopupMenu {
 }
 
 impl PopupMenu {
+    /// Viewport occupied by the menu, measured during prepaint in window coordinates.
+    pub fn viewport_bounds(&self) -> Bounds<Pixels> {
+        // The prepaint canvas is a child of the scrolling list and moves with
+        // its contents. The scroll handle tracks the fixed viewport itself.
+        if self.scrollable {
+            self.scroll_handle.bounds()
+        } else {
+            self.bounds
+        }
+    }
+
     pub(crate) fn new(cx: &mut App) -> Self {
         Self {
             focus_handle: cx.focus_handle(),

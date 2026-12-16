@@ -1,5 +1,5 @@
 use chatsvc::substrate_search::{QueryRequest, QueryScope, SearchFile, SearchSession};
-use graph::{CloudFile, DriveEntry, DriveFolder, FileReference, QuickSite};
+use graph::{CloudFile, DriveEntry, DriveFolder, FileReference, QuickSite, UploadedFile};
 
 use crate::engine::SyncEngine;
 use crate::error::{Error, Result};
@@ -94,24 +94,86 @@ impl<R: Remote> SyncEngine<R> {
             .collect())
     }
 
-    /// Shares `file` with the chat like an upload; a file the user cannot share still goes out as a link.
-    pub async fn attach_cloud_file(
+    /// Resolve metadata while composing, without granting anyone access.
+    pub async fn prepare_cloud_file(
         &self,
-        conversation_id: &str,
         file: &CloudFile,
-    ) -> Result<FileReference> {
+    ) -> Result<(UploadedFile, FileReference)> {
         let uploaded = self.remote.cloud_file_reference(file).await?;
         let reference = uploaded
             .reference()
             .ok_or_else(|| Error::Unsupported("a cloud file without an eTag"))?;
-        self.share_attachment(conversation_id, &uploaded).await.ok();
-        Ok(reference)
+        Ok((uploaded, reference))
     }
+
+    /// Only an explicit send may grant access. Policy denials retain the existing-access link.
+    pub async fn share_cloud_file(
+        &self,
+        conversation_id: &str,
+        uploaded: &UploadedFile,
+    ) -> Result<CloudAttachment> {
+        let reference = uploaded
+            .reference()
+            .ok_or_else(|| Error::Unsupported("a cloud file without an eTag"))?;
+        cloud_attachment(
+            reference,
+            self.share_attachment(conversation_id, uploaded).await,
+        )
+    }
+}
+
+pub struct CloudAttachment {
+    pub reference: FileReference,
+    pub sharing_denied: bool,
+}
+
+fn cloud_attachment(
+    mut reference: FileReference,
+    share: Result<Option<String>>,
+) -> Result<CloudAttachment> {
+    let sharing_denied = match share {
+        Ok(link) => {
+            if let Some(url) = link.filter(|url| !url.is_empty()) {
+                reference.content_url = url;
+            }
+            false
+        }
+        Err(Error::Graph(graph::Error::SharingDenied(_))) => true,
+        Err(error) => return Err(error),
+    };
+    Ok(CloudAttachment {
+        reference,
+        sharing_denied,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloud_attachment_keeps_guest_links_and_distinguishes_policy_from_failure() {
+        let original = FileReference {
+            name: "file.pdf".into(),
+            attachment_id: "id".into(),
+            content_url: "https://example.org/file".into(),
+        };
+        let shared = cloud_attachment(
+            original.clone(),
+            Ok(Some("https://example.org/guest".into())),
+        )
+        .unwrap();
+        assert_eq!(shared.reference.content_url, "https://example.org/guest");
+        assert!(!shared.sharing_denied);
+        let denied = cloud_attachment(
+            original.clone(),
+            Err(graph::Error::SharingDenied("policy".into()).into()),
+        )
+        .unwrap();
+        assert!(denied.sharing_denied);
+        assert_eq!(denied.reference.content_url, original.content_url);
+        assert!(cloud_attachment(original, Err(Error::Unsupported("unavailable"))).is_err());
+    }
 
     fn file(name: &str) -> CloudFile {
         CloudFile {

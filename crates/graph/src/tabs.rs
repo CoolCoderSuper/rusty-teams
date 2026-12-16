@@ -16,7 +16,104 @@ fn web_url(tab: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// App catalog ids are distinct from the user's installation ids.
+fn installed_app(item: &Value) -> Option<(String, String)> {
+    let app = item.get("teamsApp")?;
+    let id = app.get("id")?.as_str()?.trim();
+    let name = app
+        .get("displayName")
+        .and_then(Value::as_str)
+        .or_else(|| item.pointer("/teamsAppDefinition/displayName")?.as_str())?
+        .trim();
+    (!id.is_empty() && !name.is_empty()).then(|| (id.to_owned(), name.to_owned()))
+}
+
+fn tab_content(
+    value: &Value,
+    tab: &str,
+    expected_app: &str,
+) -> Option<(String, String, String, String)> {
+    // A channel tab ID is distinct from its Teams app catalog ID. A deep
+    // link may omit the latter, but a stale picker entry must never silently
+    // retarget a tab to a different app.
+    let app = value.pointer("/teamsApp/id")?.as_str()?.trim();
+    if tab.is_empty()
+        || value["id"] != tab
+        || app.is_empty()
+        || (!expected_app.is_empty() && !app.eq_ignore_ascii_case(expected_app))
+    {
+        return None;
+    }
+    let config = value.get("configuration")?;
+    let text = |key: &str| {
+        config
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let url = text("contentUrl");
+    if !url.starts_with("https://") {
+        return None;
+    }
+    Some((
+        url,
+        text("entityId"),
+        app.to_owned(),
+        value.get("displayName")?.as_str()?.to_owned(),
+    ))
+}
+
 impl Graph {
+    pub async fn my_drive_web_url(&self) -> Result<Option<String>> {
+        let url = format!("{}/v1.0/me/drive?$select=webUrl", session::GRAPH);
+        let drive = self
+            .get(&url, &Scope::graph(crate::files::FILES_SCOPE))
+            .await?;
+        Ok(web_url(&drive))
+    }
+
+    /// The optional profile fields requested by personal tab templates.
+    pub async fn tab_profile(&self) -> Result<(String, String)> {
+        let url = format!(
+            "{}/v1.0/me?$select=userPrincipalName,mySite",
+            session::GRAPH
+        );
+        let profile = self.get(&url, &Scope::graph("User.Read")).await?;
+        Ok((
+            profile["userPrincipalName"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            profile["mySite"].as_str().unwrap_or_default().to_owned(),
+        ))
+    }
+
+    pub async fn installed_apps(&self, user_id: &str) -> Result<Vec<(String, String)>> {
+        let url = format!(
+            "{}/v1.0/users/{}/teamwork/installedApps?$expand=teamsApp,teamsAppDefinition",
+            session::GRAPH,
+            urls::segment(user_id)
+        );
+        let items: Vec<Value> = self
+            .get_all(&url, Scope::graph("TeamsAppInstallation.ReadForUser"))
+            .await?;
+        Ok(items.iter().filter_map(installed_app).collect())
+    }
+
+    /// The configured app document, distinct from the link back to Teams.
+    pub async fn channel_tab_content(
+        &self,
+        team: &str,
+        channel: &str,
+        tab: &str,
+        expected_app: &str,
+    ) -> Result<Option<(String, String, String, String)>> {
+        let url = format!("{}?$expand=teamsApp", urls::channel_tab(team, channel, tab));
+        let value = self.get(&url, &Scope::graph(TABS_SCOPE)).await?;
+        Ok(tab_content(&value, tab, expected_app))
+    }
+
     pub async fn channel_tab_web_url(
         &self,
         team_id: &str,
@@ -60,6 +157,30 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn channel_tabs_only_load_configured_content() {
+        let mut row = json!({"id":"tab","teamsApp":{"id":"app"}, "displayName":"Demo", "webUrl":"https://teams.microsoft.com/l/channel/id/tab", "configuration":{"entityId":"page","contentUrl":"https://app.example/page"}});
+        assert!(tab_content(&row, "other", "app").is_none());
+        assert!(tab_content(&row, "tab", "other").is_none());
+        assert!(tab_content(&row, "tab", "").is_some());
+        assert_eq!(
+            tab_content(&row, "tab", "app").unwrap().0,
+            "https://app.example/page"
+        );
+        row["configuration"]["contentUrl"] = Value::Null;
+        assert!(tab_content(&row, "tab", "app").is_none());
+    }
+
+    #[test]
+    fn installed_apps_use_catalog_ids_and_display_names() {
+        let row = json!({"id":"installation", "teamsApp":{"id":"catalog"}, "teamsAppDefinition":{"displayName":"Recognition"}});
+        assert_eq!(
+            installed_app(&row),
+            Some(("catalog".into(), "Recognition".into()))
+        );
+        assert!(installed_app(&json!({"id":"installation"})).is_none());
+    }
 
     #[test]
     fn the_tab_deep_link_is_its_web_url() {

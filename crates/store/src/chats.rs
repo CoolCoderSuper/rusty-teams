@@ -298,6 +298,23 @@ impl Store {
         Ok(chats)
     }
 
+    /// Find an existing personal bot chat, including older chats outside the sidebar.
+    pub fn bot_conversation(&self, ids: &[String]) -> Result<Option<String>> {
+        let connection = self.read()?;
+        let mut statement = connection.prepare_cached(
+            "SELECT DISTINCT c.id FROM chats c JOIN chat_members m ON c.id = m.chat_id
+             WHERE c.kind = 'oneOnOne' COLLATE NOCASE AND m.user_id LIKE '28:%'
+             AND m.user_id COLLATE NOCASE IN (SELECT value FROM json_each(?1))
+             LIMIT 2",
+        )?;
+        let mut rows = statement.query([json_ids(ids)])?;
+        let Some(first) = rows.next()? else {
+            return Ok(None);
+        };
+        let id = first.get(0)?;
+        Ok(rows.next()?.is_none().then_some(id))
+    }
+
     pub fn chat(&self, chat_id: &str) -> Result<Option<ChatRecord>> {
         let connection = self.read()?;
         let mut statement = connection
@@ -349,4 +366,49 @@ fn load_members(connection: &rusqlite::Connection, chats: &mut [ChatRecord]) -> 
             .collect::<rusqlite::Result<Vec<_>>>()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod bot_tests {
+    use super::*;
+
+    #[test]
+    fn bot_conversation_requires_a_unique_bot_dm_and_prefers_ids() {
+        let store = Store::open_in_memory().unwrap();
+        let chat = |id: &str, kind: &str, member: &str| ChatRecord {
+            id: id.into(),
+            kind: kind.into(),
+            title: "Demo".into(),
+            members: vec![MemberRecord {
+                user_id: Some(member.into()),
+                display_name: "Demo".into(),
+            }],
+            ..Default::default()
+        };
+        store
+            .upsert_chats(&[
+                chat("a", "oneOnOne", "28:bot"),
+                chat("b", "group", "28:bot"),
+                chat("c", "oneOnOne", "person"),
+            ])
+            .unwrap();
+        assert_eq!(store.bot_conversation(&[]).unwrap(), None);
+        assert_eq!(store.bot_conversation(&["28:other".into()]).unwrap(), None);
+        store
+            .upsert_chats(&[chat("d", "oneOnOne", "28:other")])
+            .unwrap();
+        assert_eq!(
+            store
+                .bot_conversation(&["28:bot".into(), "28:other".into()])
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .bot_conversation(&["28:BOT".into()])
+                .unwrap()
+                .as_deref(),
+            Some("a")
+        );
+    }
 }

@@ -722,6 +722,11 @@ async fn speak_until_hangup(
                     roster.iter_mut().filter(|entry| entry.mri != DEMO_OWN_MRI).for_each(|entry| entry.muted = true);
                     control.send(CallUpdate::Roster(roster.clone()));
                 }
+                Some(CallCommand::SetFacilitator(start)) => {
+                    capability.facilitator_enabled = Some(start);
+                    capability.live_notes_enabled = Some(true);
+                    control.send(CallUpdate::Capability(capability));
+                }
                 Some(CallCommand::SetLock(locked)) => {
                     capability.locked = locked;
                     control.send(CallUpdate::Capability(capability));
@@ -840,6 +845,8 @@ fn demo_state(id: &str, rank: u64) -> PublishedState {
 fn demo_options() -> MeetingOptions {
     let option = |name: &str, value: serde_json::Value| serde_json::json!({"name": name, "currentValue": value});
     MeetingOptions::from_response(&serde_json::json!({"options": [
+        serde_json::json!({"name":"CopilotMode","type":"List","currentValue":"Enabled","values":["Enabled","EnabledWithTranscript","Disabled"]}),
+        serde_json::json!({"name":"IsGroupCopilotEnabled","type":"Boolean","currentValue":false,"values":[true,false]}),
         option("AutoAdmittedUsers", serde_json::json!("EveryoneInCompany")),
         option("PresenterOption", serde_json::json!("Everyone")),
         option("AttendeeRestrictions", serde_json::json!("UnRestricted")),
