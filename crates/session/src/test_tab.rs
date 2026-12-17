@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
@@ -15,14 +16,16 @@ pub(crate) struct ScriptedTab {
     answers: Arc<Mutex<VecDeque<Value>>>,
     expressions: Arc<Mutex<Vec<String>>>,
     pushed: Arc<tokio::sync::Notify>,
+    pub(crate) wakes: Mutex<Vec<App>>,
+    pub(crate) recovered: Mutex<Vec<App>>,
+    pub(crate) holds: AtomicUsize,
 }
 
 impl ScriptedTab {
     pub(crate) fn answering(answers: Vec<Value>) -> Arc<Self> {
         Arc::new(ScriptedTab {
             answers: Arc::new(Mutex::new(answers.into())),
-            expressions: Arc::default(),
-            pushed: Arc::default(),
+            ..Self::default()
         })
     }
 
@@ -98,8 +101,21 @@ impl Transport for ScriptedTab {
         })
     }
 
-    fn wake(&self, _app: App) -> BoxFuture<'_, Result<()>> {
+    fn wake(&self, app: App) -> BoxFuture<'_, Result<()>> {
+        self.wakes.lock().unwrap().push(app);
         Box::pin(async { Ok(()) })
+    }
+
+    fn token_recovered(&self, app: App) {
+        self.recovered.lock().unwrap().push(app);
+    }
+
+    fn hold(&self, _app: App, held: bool) {
+        if held {
+            self.holds.fetch_add(1, Ordering::SeqCst);
+        } else {
+            self.holds.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 
     fn diagnose(&self) -> BoxFuture<'_, Result<Diagnosis>> {

@@ -289,7 +289,12 @@ impl<R: Remote> SyncEngine<R> {
         progress: impl Fn(u8) + Send + Sync,
     ) -> Result<FileReference> {
         let uploaded = self
-            .upload_attachment_file(conversation_id, file_name, bytes, progress)
+            .upload_attachment_file(
+                conversation_id,
+                file_name,
+                graph::UploadSource::Bytes(bytes),
+                progress,
+            )
             .await?;
         let link = self.share_attachment(conversation_id, &uploaded).await?;
         let mut reference = uploaded.reference().ok_or_else(missing_attachment_id)?;
@@ -304,7 +309,7 @@ impl<R: Remote> SyncEngine<R> {
         &self,
         conversation_id: &str,
         file_name: &str,
-        bytes: &[u8],
+        source: graph::UploadSource<'_>,
         progress: impl Fn(u8) + Send + Sync,
     ) -> Result<UploadedFile> {
         let destination = match self.resolve(conversation_id).await? {
@@ -315,7 +320,7 @@ impl<R: Remote> SyncEngine<R> {
         };
         let uploaded = self
             .remote
-            .upload_file(&destination, file_name, bytes, &progress)
+            .upload_file(&destination, file_name, source, &progress)
             .await?;
         if uploaded.reference().is_none() {
             let _ = self.remote.delete_file(&uploaded).await;

@@ -878,14 +878,14 @@ impl Remote for Handle {
         &self,
         destination: &UploadDestination,
         file_name: &str,
-        bytes: &[u8],
+        source: graph::UploadSource<'_>,
         progress: &(dyn Fn(u8) + Send + Sync),
     ) -> Result<UploadedFile> {
         let target = match destination {
             UploadDestination::ChatFiles => "chat-files".to_owned(),
             UploadDestination::Folder(folder) => format!("{}/{}", folder.drive_id, folder.item_id),
         };
-        self.record(format!("upload {target} {file_name} {}", bytes.len()));
+        self.record(format!("upload {target} {file_name} {}", source.size()));
         progress(50);
         progress(100);
         Ok(UploadedFile {

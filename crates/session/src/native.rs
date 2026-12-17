@@ -221,7 +221,11 @@ impl NativeHttp {
             }
             answers.extend(join_all(pending).await);
         }
-        if answers.iter().any(|answer| answer.status == 401) {
+        if requests
+            .iter()
+            .zip(&answers)
+            .any(|(request, answer)| !request.anonymous && answer.status == 401)
+        {
             self.forget(scope);
         }
         Some(answers)
@@ -380,7 +384,7 @@ pub fn ensure_crypto_provider() {
 }
 
 /// Page-only: websocket exchanges, tokens spliced into bodies, and app-origin calls that may rely on its cookies.
-fn eligible(request: &Request) -> bool {
+pub(crate) fn eligible(request: &Request) -> bool {
     request.signalr.is_none()
         && request.augloop.is_none()
         && request.body_tokens.is_empty()

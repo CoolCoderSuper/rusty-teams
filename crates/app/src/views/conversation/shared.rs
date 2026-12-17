@@ -738,7 +738,7 @@ impl ConversationView {
                 let outcome = match loaded {
                     Err(reason) => Err(reason),
                     Ok(file) if demo => {
-                        let size = file.bytes.len() as u64;
+                        let size = file.source().size();
                         let (folder_id, file_name) = (folder.item_id.clone(), name.clone());
                         this.update(cx, |this, _| {
                             this.demo_library.add_file(&folder_id, &file_name, size);
@@ -752,7 +752,7 @@ impl ConversationView {
                             let (target, file_name) = (folder.clone(), name.clone());
                             let receiver = runtime::spawn(async move {
                                 engine
-                                    .upload_to_library(&target, &file_name, &file.bytes, |_| {})
+                                    .upload_to_library(&target, &file_name, file.source(), |_| {})
                                     .await
                             });
                             match receiver.await {

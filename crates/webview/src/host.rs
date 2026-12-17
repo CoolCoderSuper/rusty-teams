@@ -25,7 +25,7 @@ use crate::cdp_failure::{CallContext, failure_reason, tab_state};
 use crate::fanout::Subscribers;
 use crate::host_dialog::{self, Dialog};
 use crate::park::{ParkDecision, ParkGate};
-use crate::sleep::{Activity, CallTally, Sleep, blocker, call_label};
+use crate::sleep::{Activity, CallTally, Sleep, blocker, call_label, park_blocker};
 use crate::transport::{HostState, UiRequest, WebViewTransport};
 use crate::{BROWSER_ARGUMENTS, FORWARDED_EVENTS};
 
@@ -37,8 +37,13 @@ const LOGIN_SHOW_DELAY_MS: u32 = 4000;
 const PARK_TIMER: usize = 2;
 const PARK_DELAY_MS: u32 = 60_000;
 const SLEEP_TIMER: usize = 3;
-const SLEEP_CHECK_MS: u32 = 60_000;
-const BUSY_REPORT_EVERY: u32 = 10;
+const SLEEP_CHECK_MS: u32 = 15_000;
+// Allow follow-up requests after a successful token recovery without keeping
+// the full Teams renderer alive for the entire startup grace period.
+const RECOVERY_PARK_TIMER: usize = 4;
+const RECOVERY_PARK_DELAY_MS: u32 = 5_000;
+const BUSY_REPORT_MINUTES: u32 = 10;
+const BUSY_REPORT_EVERY: u32 = BUSY_REPORT_MINUTES * 60_000 / SLEEP_CHECK_MS;
 const LOGIN_PROMPT_INTERVAL: Duration = Duration::from_secs(600);
 const WINDOW_WIDTH: i32 = 1100;
 const WINDOW_HEIGHT: i32 = 800;
@@ -448,6 +453,11 @@ fn source_of(webview: &ICoreWebView2) -> String {
 
 fn on_source_changed(shared: &Shared, app: App, url: String) {
     let window = shared.windows[&app];
+    if !is_running_app(app, &url) {
+        unsafe {
+            let _ = KillTimer(Some(window), RECOVERY_PARK_TIMER);
+        }
+    }
     let login = is_login_url(&url);
     let on_app = app.is_app_url(&url);
     shared.state.send_modify(|state| {
@@ -487,6 +497,18 @@ fn drain(shared: &Rc<Shared>) {
             UiRequest::Call { app, command } => call(shared, app, command),
             UiRequest::Subscribe { app, sink } => shared.subscribers.borrow_mut().add(app, sink),
             UiRequest::Wake { app } => wake(shared, app),
+            UiRequest::TokenRecovered { app } => {
+                if is_running_app(app, &current_url(shared, app)) {
+                    unsafe {
+                        SetTimer(
+                            Some(shared.windows[&app]),
+                            RECOVERY_PARK_TIMER,
+                            RECOVERY_PARK_DELAY_MS,
+                            None,
+                        );
+                    }
+                }
+            }
             UiRequest::Hold { app, held } => hold(shared, app, held),
             UiRequest::Retry => {
                 if !shared.state.borrow().ready && !shared.restarting.replace(true) {
@@ -582,6 +604,9 @@ fn describe_failure(
 }
 
 fn wake(shared: &Rc<Shared>, app: App) {
+    unsafe {
+        let _ = KillTimer(Some(shared.windows[&app]), RECOVERY_PARK_TIMER);
+    }
     if shared.sleep.borrow().asleep() {
         wake_views(shared, Some(app));
         return;
@@ -596,6 +621,8 @@ fn wake(shared: &Rc<Shared>, app: App) {
     }
     set_memory_level(&webview, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
     unsafe {
+        // NavigationCompleted arms a fresh timer for the new page.
+        let _ = KillTimer(Some(shared.windows[&app]), PARK_TIMER);
         let _ = if is_running_app(app, &url) {
             webview.Reload()
         } else {
@@ -628,6 +655,11 @@ fn show(shared: &Shared, app: App) {
 }
 
 fn restart(shared: &Rc<Shared>) {
+    for &window in shared.windows.values() {
+        unsafe {
+            let _ = KillTimer(Some(window), RECOVERY_PARK_TIMER);
+        }
+    }
     shared.state.send_modify(|state| state.ready = false);
     let stranded = shared.sleep.borrow_mut().reset();
     for command in stranded {
@@ -651,11 +683,10 @@ fn restart(shared: &Rc<Shared>) {
     shared.restarting.set(false);
 }
 
-/// All apps parked and unused for a while: the web views close so the browser processes exit.
-fn maybe_sleep(shared: &Rc<Shared>) {
+fn activity(shared: &Shared) -> Activity {
     let apps = shared.config.apps;
     let urls: Vec<String> = apps.iter().map(|&app| current_url(shared, app)).collect();
-    let activity = Activity {
+    Activity {
         restarting: shared.restarting.get(),
         all_parked: apps
             .iter()
@@ -668,14 +699,19 @@ fn maybe_sleep(shared: &Rc<Shared>) {
             .any(|&app| shared.park_gate.borrow().in_flight(app) > 0),
         dialogs_open: !shared.dialogs.borrow().is_empty(),
         subscribed: shared.subscribers.borrow_mut().has_live(),
-    };
+    }
+}
+
+/// All apps parked and unused for a while: the web views close so the browser processes exit.
+fn maybe_sleep(shared: &Rc<Shared>) {
+    let activity = activity(shared);
     if !shared.sleep.borrow().quiet(Instant::now()) {
         let checks = shared.busy_checks.get() + 1;
         shared.busy_checks.set(checks % BUSY_REPORT_EVERY);
         if checks == BUSY_REPORT_EVERY && !shared.sleep.borrow().asleep() {
             let summary = shared.calls.borrow_mut().summary();
             (shared.config.log)(&format!(
-                "webview: busy, calls in the last {BUSY_REPORT_EVERY} min: {summary}"
+                "webview: busy, calls in the last {BUSY_REPORT_MINUTES} min: {summary}"
             ));
         }
         return;
@@ -781,6 +817,19 @@ extern "system" fn window_procedure(
             }
         }
         WM_TIMER if wparam.0 == SLEEP_TIMER => maybe_sleep(&shared),
+        WM_TIMER if wparam.0 == RECOVERY_PARK_TIMER => {
+            unsafe {
+                let _ = KillTimer(Some(window), RECOVERY_PARK_TIMER);
+            }
+            // One opportunity only. Never spend the normal timer's command
+            // wait budget or navigate away from a live protocol call.
+            if let Some(app) = app_of(&shared, window)
+                && !shared.sleep.borrow().asleep()
+                && park_blocker(activity(&shared)).is_none()
+            {
+                park(&shared, app);
+            }
+        }
         WM_TIMER if wparam.0 == PARK_TIMER => {
             unsafe {
                 let _ = KillTimer(Some(window), PARK_TIMER);

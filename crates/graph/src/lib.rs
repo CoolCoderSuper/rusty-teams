@@ -20,8 +20,8 @@ pub use cloud_files::{CloudFile, QuickSite};
 pub use error::{Error, Result};
 pub use files::{
     DOWNLOAD_CHUNK_BYTES, DriveFolder, Recipient, SharedFile, UPLOAD_CHUNK_BYTES,
-    UploadDestination, UploadedFile, chunk_range_at, chunk_ranges, download_ranges, etag_guid,
-    next_expected_start, percent_done, share_id,
+    UploadDestination, UploadSnapshot, UploadSource, UploadedFile, chunk_range_at, chunk_ranges,
+    download_ranges, etag_guid, next_expected_start, percent_done, share_id,
 };
 pub use library::DriveEntry;
 pub use mailbox::{

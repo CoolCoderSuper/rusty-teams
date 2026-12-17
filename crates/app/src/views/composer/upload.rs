@@ -459,13 +459,13 @@ impl Composer {
         let (_, handle) = runtime::spawn_abortable(async move {
             let result = async {
                 let uploaded = match job.kind {
-                    JobKind::Upload => {
+                    JobKind::Upload(source) => {
                         let progress_sender = event_sender.clone();
                         let uploaded = engine
                             .upload_attachment_file(
                                 &conversation_id,
                                 &job.name,
-                                &job.bytes,
+                                source.source(),
                                 move |percent| {
                                     let _ = progress_sender.send(UploadEvent::Progress(percent));
                                 },

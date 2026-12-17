@@ -236,6 +236,8 @@ impl Session {
         }
         // A batch dropped during the reload wait must not leave every later request refreshing its token.
         let mut forced = ForcedRefresh::new(&self.force_refresh);
+        let mut tried_parked_refresh = false;
+        let mut reload_holds = Vec::new();
         let cancellation = trace.map(RequestTrace::cancellation);
         for attempt in 0..=self.config.max_throttle_retries {
             if pending.is_empty() {
@@ -263,39 +265,64 @@ impl Session {
             };
             if let Some(trace) = trace {
                 let statuses: Vec<u16> = answers.iter().map(|answer| answer.status).collect();
-                trace.finish(&statuses, path == Path::Page);
+                trace.finish(&statuses, path != Path::Native);
                 trace.set_phase(Phase::RetryWait);
             }
-            let unauthorized_first_try =
-                attempt == 0 && answers.iter().any(|answer| answer.status == 401);
-            if unauthorized_first_try {
-                // A CAE-revoked token stays unexpired in the app cache, so only a refresh-token grant replaces it.
-                forced.arm();
-                if let Some(trace) = trace {
-                    trace.record(format!(
-                        "401: reload + {} s",
-                        seconds(self.config.unauthorized_reload_wait)
-                    ));
-                }
-                self.reload_all().await;
-                sleep(self.config.unauthorized_reload_wait).await;
-                self.drop_all().await;
-            }
+            reload_holds.clear();
             let mut retry = Vec::new();
             let mut throttled_any = false;
+            let mut refresh = false;
+            let mut reload = false;
             for (&index, answer) in pending.iter().zip(answers) {
                 throttled_any |= answer.status == 429;
-                let throttled = answer.status == 429 || (attempt == 0 && answer.status == 401);
-                results[index] = Some(answer);
-                if throttled {
+                // A grant can succeed but still be refused by the service. Allow
+                // one full-page recovery for that read, within the retry budget.
+                // Never replay a write again or reload the home app for a guest.
+                let recover_read = tried_parked_refresh
+                    && path != Path::ReloadedPage
+                    && self.tenant().is_none()
+                    && requests[index].method == Method::Get
+                    && !requests[index].anonymous
+                    && results[index]
+                        .as_ref()
+                        .is_some_and(|previous| previous.status == 401);
+                let unauthorized = (attempt == 0 || recover_read) && answer.status == 401;
+                if unauthorized && !requests[index].anonymous {
+                    refresh = true;
+                    // A work bearer can be renewed on the park page. Cookie-dependent
+                    // requests and personal accounts still need the running app.
+                    reload |= recover_read
+                        || self.config.apps != App::ALL
+                        || !crate::native::eligible(&requests[index]);
+                }
+                if answer.status == 429 || unauthorized {
                     retry.push(index);
                 }
-            }
-            if !unauthorized_first_try {
-                forced.release();
+                results[index] = Some(answer);
             }
             if retry.is_empty() || attempt == self.config.max_throttle_retries {
                 break;
+            }
+            tried_parked_refresh = refresh && !reload && attempt == 0;
+            if refresh {
+                // A revoked token can still look fresh. Bypass the cache on the retry.
+                // If the grant fails, find_token_and_run already wakes the app.
+                forced.arm();
+                if reload {
+                    if let Some(trace) = trace {
+                        trace.record(format!(
+                            "401: reload + {} s",
+                            seconds(self.config.unauthorized_reload_wait)
+                        ));
+                    }
+                    reload_holds = self.reload_all().await;
+                    sleep(self.config.unauthorized_reload_wait).await;
+                    self.drop_all().await;
+                } else if let Some(trace) = trace {
+                    trace.record("401: refresh without reload");
+                }
+            } else {
+                forced.release();
             }
             let wait = retry
                 .iter()
@@ -404,7 +431,7 @@ impl Session {
             trace.set_phase(Phase::Page);
         }
         let mut search = TokenSearch::default();
-        if let Some(results) = self.run_in_any_tab(requests, scope, &mut search).await? {
+        if let Some((_, results)) = self.run_in_any_tab(requests, scope, &mut search).await? {
             return Ok((results, Path::Page));
         }
         if search.ungranted.len() == self.config.apps.len() {
@@ -447,7 +474,8 @@ impl Session {
                         trace.set_phase(Phase::Page);
                     }
                     // The caller ahead of us may have found the token.
-                    if let Some(results) = self.run_in_any_tab(requests, scope, &mut search).await?
+                    if let Some((_, results)) =
+                        self.run_in_any_tab(requests, scope, &mut search).await?
                     {
                         return Ok((results, Path::Page));
                     }
@@ -464,7 +492,7 @@ impl Session {
                 if let Some(trace) = trace::current() {
                     trace.set_phase(Phase::TokenReload);
                 }
-                self.reload_all().await;
+                let _holds = self.reload_all().await;
                 let deadline = Instant::now() + self.config.token_wait;
                 let mut refusals = 0;
                 let mut on_login_page_since: Option<Instant> = None;
@@ -473,8 +501,15 @@ impl Session {
                     self.drop_all().await;
                     let mut round = TokenSearch::default();
                     let found = self.run_in_any_tab(requests, scope, &mut round).await?;
-                    if let Some(results) = found {
-                        return Ok((results, Path::Page));
+                    if let Some((app, results)) = found {
+                        if requests
+                            .iter()
+                            .zip(&results)
+                            .any(|(request, answer)| !request.anonymous && answer.is_success())
+                        {
+                            self.transport.token_recovered(app);
+                        }
+                        return Ok((results, Path::ReloadedPage));
                     }
                     if let Some(reason) = &round.refresh_error {
                         keep_refresh_error(&mut search.refresh_error, reason);
@@ -542,7 +577,7 @@ impl Session {
         requests: &[&Request],
         scope: &Scope,
         search: &mut TokenSearch,
-    ) -> Result<Option<Vec<ApiResponse>>> {
+    ) -> Result<Option<(App, Vec<ApiResponse>)>> {
         let payload = self.payload(requests, scope);
         let expression = format!("({})({payload})", FETCH_SCRIPT.as_str());
         let has_write = requests.iter().any(|request| request.method != Method::Get);
@@ -561,7 +596,10 @@ impl Session {
             let outcome: Outcome = serde_json::from_value(outcome)
                 .map_err(|error| Error::Cdp(format!("unexpected page answer: {error}")))?;
             if let Some(results) = outcome.results {
-                return Ok(Some(results.into_iter().map(WireResult::into).collect()));
+                return Ok(Some((
+                    app,
+                    results.into_iter().map(WireResult::into).collect(),
+                )));
             }
             if let Some(page) = &outcome.page {
                 let line = format!("{app}: {page}");
@@ -689,10 +727,19 @@ impl Session {
         }
     }
 
-    async fn reload_all(&self) {
+    // Hold the actual tabs across sleeps between polls. Other scopes and guest
+    // sessions share the same transport and can finish recovering before us.
+    async fn reload_all(&self) -> Vec<TabHold> {
+        let holds = self
+            .config
+            .apps
+            .iter()
+            .map(|&app| self.hold_tab(app))
+            .collect();
         for app in self.config.apps.iter().copied() {
             let _ = self.transport.wake(app).await;
         }
+        holds
     }
 }
 
@@ -701,6 +748,7 @@ impl Session {
 enum Path {
     Native,
     Page,
+    ReloadedPage,
 }
 
 /// One batch's share of the session-wide forced token refresh for its 401 retry; given back on
@@ -1018,6 +1066,182 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_rejected_bearer_refreshes_on_the_parked_page_without_reloading() {
+        let tab = ScriptedTab::answering(vec![page_result(401, None), page_result(200, None)]);
+        let session = Session::with_transport(tab.clone(), SessionConfig::default())
+            .await
+            .unwrap();
+        let started = Instant::now();
+        let answer = session
+            .send(
+                Request::get("https://graph.microsoft.com/v1.0/me"),
+                &Scope::graph("User.Read"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(answer.status, 200);
+        assert!(tab.wakes.lock().unwrap().is_empty());
+        assert!(tab.recovered.lock().unwrap().is_empty());
+        assert_eq!(started.elapsed(), session.config.default_retry_wait);
+        let expressions = tab.expressions();
+        assert_eq!(expressions.len(), 2);
+        assert!(!forced_in(&expressions[0]));
+        assert!(forced_in(&expressions[1]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_parked_refresh_still_wakes_the_app_once() {
+        let tab = ScriptedTab::answering(vec![
+            page_result(401, None),
+            json!({"noToken": true, "refreshError": "invalid_grant"}),
+            page_result(200, None),
+        ]);
+        let session = Session::with_transport(tab.clone(), SessionConfig::default())
+            .await
+            .unwrap();
+        session
+            .send(
+                Request::get("https://graph.microsoft.com/v1.0/me"),
+                &Scope::graph("User.Read"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(*tab.wakes.lock().unwrap(), [App::Teams]);
+        assert_eq!(*tab.recovered.lock().unwrap(), [App::Teams]);
+        assert_eq!(tab.expressions().len(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_second_rejection_of_a_home_read_gets_one_full_recovery() {
+        let tab = ScriptedTab::answering(vec![
+            page_result(401, None),
+            page_result(401, None),
+            page_result(200, None),
+        ]);
+        let session = Session::with_transport(tab.clone(), SessionConfig::default())
+            .await
+            .unwrap();
+        session
+            .send(
+                Request::get("https://graph.microsoft.com/v1.0/me"),
+                &Scope::graph("User.Read"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(*tab.wakes.lock().unwrap(), [App::Teams]);
+        assert_eq!(tab.expressions().len(), 3);
+        assert!(forced_in(&tab.expressions()[2]));
+        assert_eq!(tab.holds.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_grant_then_a_rejected_read_does_not_wake_twice() {
+        let tab = ScriptedTab::answering(vec![
+            page_result(401, None),
+            json!({"noToken":true}),
+            page_result(401, None),
+        ]);
+        let session = Session::with_transport(tab.clone(), SessionConfig::default())
+            .await
+            .unwrap();
+        let result = session
+            .send(
+                Request::get("https://graph.microsoft.com/v1.0/me"),
+                &Scope::graph("User.Read"),
+            )
+            .await;
+        assert!(matches!(result, Err(Error::Api { status: 401, .. })));
+        assert_eq!(*tab.wakes.lock().unwrap(), [App::Teams]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_a_poll_releases_only_its_own_hold() {
+        let tab = ScriptedTab::answering(vec![json!({"noToken":true})]);
+        let session = Session::with_transport(tab.clone(), SessionConfig::default())
+            .await
+            .unwrap();
+        let other = session.hold_tab(App::Teams);
+        let guest = session.in_tenant("guest");
+        let scope = Scope::graph("User.Read");
+        let mut request =
+            Box::pin(guest.send(Request::get("https://graph.microsoft.com/v1.0/me"), &scope));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut request)
+                .await
+                .is_err()
+        );
+        assert_eq!(tab.holds.load(Ordering::SeqCst), 2);
+        drop(request);
+        assert_eq!(tab.holds.load(Ordering::SeqCst), 1);
+        drop(other);
+        assert_eq!(tab.holds.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cookie_dependent_retry_still_loads_the_app() {
+        let tab = ScriptedTab::answering(vec![page_result(401, None), page_result(200, None)]);
+        let session = Session::with_transport(tab.clone(), SessionConfig::default())
+            .await
+            .unwrap();
+        let answer = session
+            .send(
+                Request::get("https://teams.cloud.microsoft/v2/"),
+                &Scope::graph("User.Read"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(answer.status, 200);
+        assert_eq!(*tab.wakes.lock().unwrap(), [App::Teams]);
+        assert!(forced_in(&tab.expressions()[1]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_anonymous_401_does_not_refresh_or_replay_a_successful_request() {
+        let tab = ScriptedTab::answering(vec![
+            json!({"results":[{"status":200, "body":null},{"status":401, "body":null}]}),
+            page_result(401, None),
+        ]);
+        let session = Session::with_transport(tab.clone(), SessionConfig::default())
+            .await
+            .unwrap();
+        let answers = session
+            .batch(
+                &[
+                    Request::get("https://graph.microsoft.com/v1.0/me"),
+                    Request::anonymous_binary_get("https://download.example/file", vec![]),
+                ],
+                &Scope::graph("User.Read"),
+            )
+            .await
+            .unwrap();
+        assert_eq!((answers[0].status, answers[1].status), (200, 401));
+        assert!(tab.wakes.lock().unwrap().is_empty());
+        let expressions = tab.expressions();
+        assert_eq!(expressions.len(), 2);
+        assert!(!forced_in(&expressions[1]));
+        assert!(!expressions[1].contains("https://graph.microsoft.com/v1.0/me"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disabled_retries_never_wake_the_app_for_a_401() {
+        let tab = ScriptedTab::answering(vec![page_result(401, None)]);
+        let config = SessionConfig {
+            max_throttle_retries: 0,
+            ..SessionConfig::default()
+        };
+        let session = Session::with_transport(tab.clone(), config).await.unwrap();
+        let answer = session
+            .send(
+                Request::get("https://teams.cloud.microsoft/v2/"),
+                &Scope::graph("User.Read"),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(answer, Error::Api { status: 401, .. }));
+        assert!(tab.wakes.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn an_abandoned_unauthorized_retry_does_not_force_later_refreshes() {
         let tab = ScriptedTab::answering(vec![page_result(401, None)]);
         let config = SessionConfig {
@@ -1032,7 +1256,7 @@ mod tests {
             session.batch(std::slice::from_ref(&request), &scope),
         )
         .await;
-        assert!(abandoned.is_err(), "the 401 path waits for the reload");
+        assert!(abandoned.is_err(), "the 401 path waits before retrying");
         tab.push(page_result(200, None));
         session
             .batch(std::slice::from_ref(&request), &scope)
@@ -1067,7 +1291,7 @@ mod tests {
             *lines.lock().unwrap(),
             vec![
                 "POST epconv attempt 1 HTTP 401 in 0 ms, token and request in page",
-                "POST epconv 401: reload + 5 s",
+                "POST epconv 401: refresh without reload",
                 "POST epconv retry wait 2 s",
                 "POST epconv attempt 2 HTTP 429 in 0 ms, token and request in page",
                 "POST epconv 429: wait 3 s",

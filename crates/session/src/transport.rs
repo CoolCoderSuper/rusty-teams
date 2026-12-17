@@ -27,6 +27,9 @@ pub trait Transport: Send + Sync {
     /// Reloads the app so it fetches tokens again.
     fn wake(&self, app: App) -> BoxFuture<'_, Result<()>>;
 
+    /// A request succeeded after waking this tab to obtain a missing token.
+    fn token_recovered(&self, _app: App) {}
+
     fn diagnose(&self) -> BoxFuture<'_, Result<Diagnosis>>;
 
     /// Whether the transport accepts raw CDP methods. WebDriver BiDi does not, so session-level

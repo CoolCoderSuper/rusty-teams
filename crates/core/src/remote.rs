@@ -251,7 +251,7 @@ pub trait Remote {
         &self,
         _destination: &UploadDestination,
         _file_name: &str,
-        _bytes: &[u8],
+        _source: graph::UploadSource<'_>,
         _progress: &(dyn Fn(u8) + Send + Sync),
     ) -> Result<UploadedFile> {
         Err(Error::Unsupported("a file upload"))
@@ -1196,10 +1196,10 @@ impl Remote for Graph {
         &self,
         destination: &UploadDestination,
         file_name: &str,
-        bytes: &[u8],
+        source: graph::UploadSource<'_>,
         progress: &(dyn Fn(u8) + Send + Sync),
     ) -> Result<UploadedFile> {
-        Ok(Graph::upload_file(self, destination, file_name, bytes, progress).await?)
+        Ok(Graph::upload_file(self, destination, file_name, source, progress).await?)
     }
 
     async fn share_file(

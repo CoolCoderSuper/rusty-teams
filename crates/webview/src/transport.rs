@@ -29,6 +29,9 @@ pub(crate) enum UiRequest {
     Wake {
         app: App,
     },
+    TokenRecovered {
+        app: App,
+    },
     Hold {
         app: App,
         held: bool,
@@ -151,6 +154,12 @@ impl Transport for WebViewTransport {
         Box::pin(async move { self.send(UiRequest::Wake { app }) })
     }
 
+    fn token_recovered(&self, app: App) {
+        if app == App::Teams {
+            let _ = self.send(UiRequest::TokenRecovered { app });
+        }
+    }
+
     fn hold(&self, app: App, held: bool) {
         let _ = self.send(UiRequest::Hold { app, held });
     }
@@ -197,6 +206,18 @@ mod tests {
                 .map(|&(app, url)| (app, url.to_owned()))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn only_work_token_recovery_requests_an_early_park() {
+        let ui = fake_ui();
+        ui.transport.token_recovered(App::Personal);
+        assert!(ui.requests.try_recv().is_err());
+        ui.transport.token_recovered(App::Teams);
+        assert!(matches!(
+            ui.requests.try_recv(),
+            Ok(UiRequest::TokenRecovered { app: App::Teams })
+        ));
     }
 
     #[tokio::test]

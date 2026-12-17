@@ -1,4 +1,4 @@
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -88,7 +88,16 @@ pub fn classify(
     inline_used: u64,
     destination: Destination,
 ) -> Classification {
-    let size = bytes.len() as u64;
+    classify_size(name, bytes, bytes.len() as u64, inline_used, destination)
+}
+
+fn classify_size(
+    name: &str,
+    bytes: &[u8],
+    size: u64,
+    inline_used: u64,
+    destination: Destination,
+) -> Classification {
     match sniff_inline_format(bytes) {
         Some(format) if destination.fits_inline(size, inline_used) => {
             Classification::Inline(format)
@@ -200,7 +209,7 @@ pub enum ItemKind {
     },
     Remote(RemoteImage),
     File {
-        bytes: Arc<Vec<u8>>,
+        source: Option<Arc<LoadedFile>>,
         upload: UploadState,
         sent_as_file: bool,
     },
@@ -260,7 +269,7 @@ pub type RemoveImage = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(Debug, Clone)]
 pub enum JobKind {
-    Upload,
+    Upload(Arc<LoadedFile>),
     Share(UploadedFile),
 }
 
@@ -268,23 +277,32 @@ pub enum JobKind {
 pub struct UploadJob {
     pub id: u64,
     pub name: String,
-    pub bytes: Arc<Vec<u8>>,
     pub kind: JobKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct LoadedFile {
+    /// Only the format signature for disk-backed files, which never go inline.
     pub bytes: Vec<u8>,
+    pub(super) snapshot: Option<graph::UploadSnapshot>,
     pub dimensions: Option<(u32, u32)>,
     pub file_name: Option<String>,
 }
 
 impl LoadedFile {
+    pub fn source(&self) -> graph::UploadSource<'_> {
+        match &self.snapshot {
+            Some(snapshot) => graph::UploadSource::Snapshot(snapshot),
+            None => graph::UploadSource::Bytes(&self.bytes),
+        }
+    }
+
     pub fn new(bytes: Vec<u8>) -> Self {
         let dimensions =
             sniff_inline_format(&bytes).and_then(|format| image_dimensions(format, &bytes));
         LoadedFile {
             bytes,
+            snapshot: None,
             dimensions,
             file_name: None,
         }
@@ -375,7 +393,7 @@ impl AttachmentTray {
         item.size = size;
         item.cloud_source = source;
         item.kind = ItemKind::File {
-            bytes: Arc::new(Vec::new()),
+            source: None,
             upload: UploadState::Done(DoneFile {
                 reference,
                 uploaded: None,
@@ -464,8 +482,8 @@ impl AttachmentTray {
             .file_name
             .clone()
             .unwrap_or_else(|| self.items[position].name.clone());
-        let size = loaded.bytes.len() as u64;
-        match classify(&name, &loaded.bytes, self.inline_bytes(), destination) {
+        let size = loaded.source().size();
+        match classify_size(&name, &loaded.bytes, size, self.inline_bytes(), destination) {
             Classification::Inline(format) => {
                 let item = &mut self.items[position];
                 item.name = name;
@@ -482,20 +500,19 @@ impl AttachmentTray {
                 None
             }
             Classification::File { sent_as_file } => {
-                let bytes = Arc::new(loaded.bytes);
+                let source = Arc::new(loaded);
                 let item = &mut self.items[position];
                 item.name = name.clone();
                 item.size = size;
                 item.kind = ItemKind::File {
-                    bytes: bytes.clone(),
+                    source: Some(source.clone()),
                     upload: UploadState::Uploading(0),
                     sent_as_file,
                 };
                 Some(UploadJob {
                     id,
                     name,
-                    bytes,
-                    kind: JobKind::Upload,
+                    kind: JobKind::Upload(source),
                 })
             }
         }
@@ -523,9 +540,10 @@ impl AttachmentTray {
         if !self.items.iter().any(|item| item.id == id) {
             return Some(uploaded);
         }
-        if let Some(ItemKind::File { upload, .. }) = self.kind_of_mut(id)
+        if let Some(ItemKind::File { upload, source, .. }) = self.kind_of_mut(id)
             && matches!(upload, UploadState::Uploading(_))
         {
+            *source = None;
             *upload = UploadState::Sharing(uploaded);
         }
         None
@@ -542,14 +560,22 @@ impl AttachmentTray {
         }
         let not_shared = matches!(result, UploadResult::NotShared(_));
         if let Some(item) = self.items.iter_mut().find(|item| item.id == id)
-            && let ItemKind::File { upload, .. } = &mut item.kind
+            && let ItemKind::File { upload, source, .. } = &mut item.kind
             && matches!(upload, UploadState::Uploading(_) | UploadState::Sharing(_))
         {
             *upload = match result {
                 UploadResult::Done(done) | UploadResult::NotShared(done) => UploadState::Done(done),
                 UploadResult::ShareFailed(uploaded) => UploadState::ShareFailed(uploaded),
-                UploadResult::Failed => UploadState::Failed,
+                // A share retry can fail before it starts, e.g. while disconnected.
+                // Keep the remote handle for another retry or for removal.
+                UploadResult::Failed => match upload {
+                    UploadState::Sharing(file) => UploadState::ShareFailed(file.clone()),
+                    _ => UploadState::Failed,
+                },
             };
+            if !matches!(upload, UploadState::Failed) {
+                *source = None;
+            }
             if not_shared {
                 item.notice = Some(tr("attachments.not_shared"));
             }
@@ -560,22 +586,25 @@ impl AttachmentTray {
     pub fn retry(&mut self, id: u64) -> Option<UploadJob> {
         self.notice = None;
         let item = self.items.iter_mut().find(|item| item.id == id)?;
-        let ItemKind::File { bytes, upload, .. } = &mut item.kind else {
+        let ItemKind::File { source, upload, .. } = &mut item.kind else {
             return None;
         };
-        match upload.clone() {
-            UploadState::Failed => *upload = UploadState::Uploading(0),
-            UploadState::ShareFailed(uploaded) => *upload = UploadState::Sharing(uploaded),
-            _ => return None,
-        }
         let kind = match upload {
-            UploadState::Sharing(uploaded) => JobKind::Share(uploaded.clone()),
-            _ => JobKind::Upload,
+            UploadState::Failed => {
+                let file = source.clone()?;
+                *upload = UploadState::Uploading(0);
+                JobKind::Upload(file)
+            }
+            UploadState::ShareFailed(uploaded) => {
+                let file = uploaded.clone();
+                *upload = UploadState::Sharing(file.clone());
+                JobKind::Share(file)
+            }
+            _ => return None,
         };
         Some(UploadJob {
             id,
             name: item.name.clone(),
-            bytes: bytes.clone(),
             kind,
         })
     }
@@ -647,7 +676,7 @@ impl AttachmentTray {
                 file.name.clone(),
                 file.size,
                 ItemKind::File {
-                    bytes: Arc::new(Vec::new()),
+                    source: None,
                     upload: UploadState::Done(DoneFile {
                         reference: file.reference.clone(),
                         uploaded: file.uploaded.clone(),
@@ -735,7 +764,13 @@ pub fn names_of(paths: &[PathBuf]) -> Vec<String> {
 pub fn read_attachment(path: &Path) -> Result<LoadedFile, String> {
     let name = display_name(path);
     let unreadable = || tr_with("attachments.read_failed", &[("name", &name)]);
-    let metadata = std::fs::metadata(path).map_err(|_| unreadable())?;
+    // Opening a FIFO without a writer would block a worker before the handle check.
+    #[cfg(unix)]
+    if !path.is_file() {
+        return Err(unreadable());
+    }
+    let file = std::fs::File::open(path).map_err(|_| unreadable())?;
+    let metadata = file.metadata().map_err(|_| unreadable())?;
     if !metadata.is_file() {
         return Err(unreadable());
     }
@@ -748,10 +783,37 @@ pub fn read_attachment(path: &Path) -> Result<LoadedFile, String> {
             ],
         ));
     }
-    let bytes = std::fs::read(path).map_err(|_| unreadable())?;
-    if bytes.is_empty() {
+    let size = metadata.len();
+    if size == 0 {
         return Err(tr_with("attachments.empty_file", &[("name", &name)]));
     }
+    // Bound reads even if the file grows. Keep inline candidates in memory for
+    // the editor, and snapshot large files so retries never reopen a changed path.
+    let mut reader = file.take(size);
+    let mut bytes = vec![0; size.min(12) as usize];
+    reader.read_exact(&mut bytes).map_err(|_| unreadable())?;
+    if size > graph::UPLOAD_CHUNK_BYTES
+        && (size > CHAT_INLINE_IMAGE_MAX_BYTES || sniff_inline_format(&bytes).is_none())
+    {
+        let snapshot_error = |error: std::io::Error| format!("{} ({error})", unreadable());
+        let mut snapshot = tempfile::tempfile().map_err(snapshot_error)?;
+        let copied = std::io::copy(&mut bytes.as_slice().chain(reader), &mut snapshot)
+            .map_err(snapshot_error)?;
+        if copied != size {
+            return Err(unreadable());
+        }
+        return Ok(LoadedFile {
+            bytes,
+            snapshot: Some(graph::UploadSnapshot::new(snapshot).map_err(snapshot_error)?),
+            dimensions: None,
+            file_name: None,
+        });
+    }
+    let header = bytes.len();
+    bytes.resize(size as usize, 0);
+    reader
+        .read_exact(&mut bytes[header..])
+        .map_err(|_| unreadable())?;
     Ok(LoadedFile::new(bytes))
 }
 
@@ -1549,6 +1611,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_share_retry_that_cannot_start_keeps_the_remote_file() {
+        let (mut tray, id) = tray_with_file();
+        tray.mark_uploaded(id, sample_upload());
+        tray.finish_upload(id, UploadResult::ShareFailed(sample_upload()));
+        assert!(matches!(tray.retry(id).unwrap().kind, JobKind::Share(_)));
+        tray.finish_upload(id, UploadResult::Failed);
+        assert!(matches!(tray.retry(id).unwrap().kind, JobKind::Share(_)));
+        assert_eq!(tray.remove(id), Some(sample_upload()));
+    }
+
+    #[test]
     fn an_item_being_shared_can_be_deleted_by_remove_or_clear() {
         let (mut tray, id) = tray_with_file();
         tray.mark_uploaded(id, sample_upload());
@@ -1922,6 +1995,49 @@ pub(crate) mod tests {
         tray.add_pending(&["a.pdf".to_owned()]);
         assert!(tray.blocks_send());
         assert_eq!(chip_state(&tray.items()[0]).subtitle, "Reading ...");
+    }
+
+    #[test]
+    fn large_files_keep_a_bounded_snapshot_until_uploaded() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("large");
+        let size = CHAT_INLINE_IMAGE_MAX_BYTES + 1;
+        std::fs::write(&path, PNG_HEADER).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(size)
+            .unwrap();
+        let loaded = read_attachment(&path).unwrap();
+        assert_eq!(loaded.source().size(), size);
+        assert_eq!(loaded.bytes.len(), 12);
+        std::fs::remove_file(&path).unwrap();
+        let mut tray = AttachmentTray::default();
+        let id = tray.add_pending(&["large".into()])[0];
+        let job = tray.finish_reading(id, loaded, Destination::Chat).unwrap();
+        assert!(matches!(
+            tray.items()[0].kind,
+            ItemKind::File {
+                sent_as_file: true,
+                ..
+            }
+        ));
+        let JobKind::Upload(first) = job.kind else {
+            panic!()
+        };
+        let weak = std::sync::Arc::downgrade(&first);
+        drop(first);
+        tray.finish_upload(id, UploadResult::Failed);
+        let JobKind::Upload(retry) = tray.retry(id).unwrap().kind else {
+            panic!()
+        };
+        assert!(std::sync::Arc::ptr_eq(&retry, &weak.upgrade().unwrap()));
+        drop(retry);
+        tray.mark_uploaded(id, sample_upload());
+        assert!(weak.upgrade().is_none());
+        tray.finish_upload(id, UploadResult::ShareFailed(sample_upload()));
+        assert!(matches!(tray.retry(id).unwrap().kind, JobKind::Share(_)));
     }
 
     #[test]

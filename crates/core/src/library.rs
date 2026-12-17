@@ -58,14 +58,14 @@ impl<R: Remote> SyncEngine<R> {
         &self,
         folder: &DriveFolder,
         file_name: &str,
-        bytes: &[u8],
+        source: graph::UploadSource<'_>,
         progress: impl Fn(u8) + Send + Sync,
     ) -> Result<UploadedFile> {
         self.remote
             .upload_file(
                 &UploadDestination::Folder(folder.clone()),
                 file_name,
-                bytes,
+                source,
                 &progress,
             )
             .await

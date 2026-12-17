@@ -3,7 +3,8 @@ use std::time::{Duration, Instant};
 
 use session::App;
 
-pub(crate) const SLEEP_AFTER: Duration = Duration::from_secs(180);
+pub(crate) const SLEEP_AFTER: Duration = Duration::from_secs(60);
+const BUSY_SLEEP_AFTER: Duration = Duration::from_secs(180);
 
 /// What keeps the web views running; any of these blocks closing them.
 #[derive(Debug, Clone, Copy, Default)]
@@ -82,9 +83,16 @@ impl CallTally {
 }
 
 pub(crate) fn blocker(activity: Activity) -> Option<&'static str> {
+    if !activity.all_parked {
+        return Some("an app is not parked");
+    }
+    park_blocker(activity)
+}
+
+/// Unlike closing the views, parking after recovery starts with a running app.
+pub(crate) fn park_blocker(activity: Activity) -> Option<&'static str> {
     [
         (activity.restarting, "restarting"),
-        (!activity.all_parked, "an app is not parked"),
         (activity.login_pending, "sign-in pending"),
         (activity.held, "an app is held"),
         (activity.in_flight, "a protocol call is running"),
@@ -98,7 +106,8 @@ pub(crate) fn blocker(activity: Activity) -> Option<&'static str> {
 /// The web views close once both apps are parked and idle, and come back on the next protocol call, at the park page.
 #[derive(Debug)]
 pub(crate) struct Sleep<C> {
-    asleep: bool,
+    asleep_since: Option<Instant>,
+    idle_delay: Duration,
     last_use: Instant,
     loading: HashSet<App>,
     queued: HashMap<App, Vec<C>>,
@@ -107,7 +116,8 @@ pub(crate) struct Sleep<C> {
 impl<C> Default for Sleep<C> {
     fn default() -> Self {
         Sleep {
-            asleep: false,
+            asleep_since: None,
+            idle_delay: SLEEP_AFTER,
             last_use: Instant::now(),
             loading: HashSet::new(),
             queued: HashMap::new(),
@@ -121,9 +131,8 @@ impl<C> Sleep<C> {
         self.last_use = now;
     }
 
-    #[cfg(windows)]
     pub(crate) fn asleep(&self) -> bool {
-        self.asleep
+        self.asleep_since.is_some()
     }
 
     #[cfg(test)]
@@ -133,19 +142,32 @@ impl<C> Sleep<C> {
 
     /// Answers whether the views have been idle long enough to close.
     pub(crate) fn quiet(&self, now: Instant) -> bool {
-        !self.asleep && self.loading.is_empty() && now.duration_since(self.last_use) >= SLEEP_AFTER
+        !self.asleep()
+            && self.loading.is_empty()
+            && now.duration_since(self.last_use) >= self.idle_delay
     }
 
     pub(crate) fn fall_asleep(&mut self) {
-        self.asleep = true;
+        self.asleep_since = Some(Instant::now());
     }
 
     /// Answers whether the views have to be created now.
     pub(crate) fn wake(&mut self, apps: &[App]) -> bool {
-        if !self.asleep {
+        self.wake_at(apps, Instant::now())
+    }
+
+    fn wake_at(&mut self, apps: &[App], now: Instant) -> bool {
+        let Some(since) = self.asleep_since.take() else {
             return false;
-        }
-        self.asleep = false;
+        };
+        // Periodic background work just missed the idle cutoff. Avoid repeatedly
+        // rebuilding the browser until there has been a longer quiet interval.
+        self.idle_delay = if now.duration_since(since) < SLEEP_AFTER {
+            BUSY_SLEEP_AFTER
+        } else {
+            SLEEP_AFTER
+        };
+        self.last_use = now;
         self.loading = apps.iter().copied().collect();
         true
     }
@@ -166,7 +188,9 @@ impl<C> Sleep<C> {
     }
 
     pub(crate) fn reset(&mut self) -> Vec<C> {
-        self.asleep = false;
+        self.asleep_since = None;
+        self.idle_delay = SLEEP_AFTER;
+        self.last_use = Instant::now();
         self.loading.clear();
         self.queued
             .drain()
@@ -183,6 +207,29 @@ mod tests {
         Activity {
             all_parked: true,
             ..Activity::default()
+        }
+    }
+
+    #[test]
+    fn repeated_wakes_back_off_and_deliver_each_queued_call_once() {
+        let mut sleep = Sleep::default();
+        for round in 0..100 {
+            sleep.fall_asleep();
+            let early = round % 2 == 0;
+            let wake = sleep.asleep_since.unwrap()
+                + if early {
+                    Duration::from_secs(1)
+                } else {
+                    SLEEP_AFTER
+                };
+            assert!(sleep.wake_at(&App::ALL, wake));
+            assert!(!sleep.wake_at(&App::ALL, wake));
+            assert_eq!(sleep.admit(App::Teams, round), None);
+            assert!(!sleep.should_sleep(idle(), wake + BUSY_SLEEP_AFTER));
+            assert_eq!(sleep.loaded(App::Teams), vec![round]);
+            assert!(sleep.loaded(App::Teams).is_empty());
+            assert_eq!(sleep.should_sleep(idle(), wake + SLEEP_AFTER), !early);
+            assert!(sleep.should_sleep(idle(), wake + BUSY_SLEEP_AFTER));
         }
     }
 
@@ -264,6 +311,41 @@ mod tests {
         tally.note("a".into());
         assert_eq!(tally.summary(), "a x2, b x1");
         assert_eq!(tally.summary(), "");
+    }
+
+    #[test]
+    fn a_recovered_page_can_park_only_when_idle() {
+        let running = Activity::default();
+        assert!(blocker(running).is_some());
+        assert_eq!(park_blocker(running), None);
+        for busy in [
+            Activity {
+                restarting: true,
+                ..running
+            },
+            Activity {
+                login_pending: true,
+                ..running
+            },
+            Activity {
+                held: true,
+                ..running
+            },
+            Activity {
+                in_flight: true,
+                ..running
+            },
+            Activity {
+                dialogs_open: true,
+                ..running
+            },
+            Activity {
+                subscribed: true,
+                ..running
+            },
+        ] {
+            assert!(park_blocker(busy).is_some(), "{busy:?}");
+        }
     }
 
     #[test]

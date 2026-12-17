@@ -1,3 +1,7 @@
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::sync::{Arc, Mutex};
+
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
@@ -16,6 +20,60 @@ pub const UPLOAD_CHUNK_BYTES: u64 = 4 * CHUNK_UNIT_BYTES;
 pub const DOWNLOAD_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_CHUNK_RETRIES: usize = 3;
 const MAX_NAME_ATTEMPTS: usize = 50;
+
+/// An anonymous temporary file owned by the upload, including any retries.
+#[derive(Debug, Clone)]
+pub struct UploadSnapshot {
+    file: Arc<Mutex<File>>,
+    size: u64,
+}
+
+impl UploadSnapshot {
+    pub fn new(file: File) -> std::io::Result<Self> {
+        Ok(Self {
+            size: file.metadata()?.len(),
+            file: Arc::new(Mutex::new(file)),
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum UploadSource<'a> {
+    Bytes(&'a [u8]),
+    Snapshot(&'a UploadSnapshot),
+}
+
+impl UploadSource<'_> {
+    pub fn size(self) -> u64 {
+        match self {
+            Self::Bytes(bytes) => bytes.len() as u64,
+            Self::Snapshot(snapshot) => snapshot.size,
+        }
+    }
+
+    // The server may resume at any byte, including inside a previous chunk.
+    async fn encoded_chunk(self, start: u64, end: u64) -> Result<String> {
+        match self {
+            Self::Bytes(bytes) => Ok(STANDARD.encode(&bytes[start as usize..=end as usize])),
+            Self::Snapshot(snapshot) => {
+                let file = snapshot.file.clone();
+                tokio::task::spawn_blocking(move || -> std::io::Result<String> {
+                    let mut chunk = vec![0; (end - start + 1) as usize];
+                    let mut file = file
+                        .lock()
+                        .map_err(|_| std::io::Error::other("snapshot unavailable"))?;
+                    file.seek(SeekFrom::Start(start))?;
+                    file.read_exact(&mut chunk)?;
+                    drop(file);
+                    Ok(STANDARD.encode(chunk))
+                })
+                .await
+                .map_err(|_| Error::Upload("attachment reader stopped".into()))?
+                .map_err(|_| Error::Upload("could not read the attachment snapshot".into()))
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriveFolder {
@@ -286,10 +344,11 @@ impl Graph {
         &self,
         destination: &UploadDestination,
         file_name: &str,
-        bytes: &[u8],
+        source: UploadSource<'_>,
         progress: &(dyn Fn(u8) + Send + Sync),
     ) -> Result<UploadedFile> {
-        if bytes.is_empty() {
+        let total = source.size();
+        if total == 0 {
             return Err(Error::EmptyUpload);
         }
         let scope = Scope::graph(FILES_SCOPE);
@@ -324,7 +383,6 @@ impl Graph {
             url: upload_url.clone(),
             armed: true,
         };
-        let total = bytes.len() as u64;
         progress(0);
         let mut offset = 0;
         let mut failures = 0;
@@ -334,7 +392,7 @@ impl Graph {
                 Method::Put,
                 upload_url.clone(),
                 vec![("Content-Range".to_owned(), content_range(start, end, total))],
-                STANDARD.encode(&bytes[start as usize..=end as usize]),
+                source.encoded_chunk(start, end).await?,
             );
             match session.send(request, &scope).await {
                 Ok(answer) if matches!(answer.status, 200 | 201) => {
@@ -536,6 +594,24 @@ async fn resume_offset(session: &Session, upload_url: &str, scope: &Scope) -> Op
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn snapshot_reads_match_memory_even_after_a_partial_retry() {
+        let bytes = include_bytes!("files.rs");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/files.rs");
+        let snapshot = UploadSnapshot::new(File::open(path).unwrap()).unwrap();
+        let disk = UploadSource::Snapshot(&snapshot);
+        let memory = UploadSource::Bytes(bytes);
+        assert_eq!(disk.size(), memory.size());
+        let end = disk.size() - 1;
+        for (start, stop) in [(0, 512), (513, end), (301, 700), (0, 512), (end, end)] {
+            assert_eq!(
+                disk.encoded_chunk(start, stop).await.unwrap(),
+                memory.encoded_chunk(start, stop).await.unwrap()
+            );
+        }
+        assert!(disk.encoded_chunk(end, end + 1).await.is_err());
+    }
+
     #[test]
     fn numbered_name_goes_before_the_extension() {
         assert_eq!(super::numbered_name("plan.pdf", 0), "plan.pdf");
