@@ -5,8 +5,7 @@ on:
     - cron: '23 */6 * * *'
   workflow_dispatch:
 
-permissions:
-  contents: write
+permissions: {}
 
 concurrency:
   group: sync-upstream
@@ -15,20 +14,26 @@ concurrency:
 jobs:
   sync:
     if: github.repository == 'CoolCoderSuper/rusty-teams' && github.ref == 'refs/heads/master'
+    environment: sync-upstream
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Fetch upstream without checking out its code
+        run: |
+          git clone --bare --single-branch --branch main --no-tags \
+            https://github.com/danieldaeschle/rusty-teams.git mirror.git
+
+      # The built-in token cannot push changes to workflow files.
       - name: Fast-forward the upstream mirror
         env:
-          GH_TOKEN: ${{ github.token }}
+          SYNC_DEPLOY_KEY: ${{ secrets.SYNC_DEPLOY_KEY }}
         run: |
           set -euo pipefail
-          source_sha=$(gh api repos/danieldaeschle/rusty-teams/git/ref/heads/main --jq .object.sha)
-          mirror="repos/$GITHUB_REPOSITORY/git/refs/heads/upstream"
-          current_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/upstream" --jq .object.sha)
-          if [[ "$current_sha" == "$source_sha" ]]; then
-            echo "Already up to date at $source_sha"
-            exit 0
-          fi
-          # Refuse to overwrite independent commits if either branch diverges.
-          gh api --method PATCH "$mirror" -f sha="$source_sha" -F force=false --jq .object.sha
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$SYNC_DEPLOY_KEY" > "$key"
+          unset SYNC_DEPLOY_KEY
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$RUNNER_TEMP/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts"
+          git -C mirror.git push "git@github.com:$GITHUB_REPOSITORY.git" refs/heads/main:refs/heads/upstream
