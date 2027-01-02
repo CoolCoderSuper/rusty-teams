@@ -128,7 +128,7 @@ fn the_join_keys_join_the_open_meeting(cx: &mut TestAppContext) {
     visual.simulate_keystrokes("secondary-j");
     collect(&mut visual, None);
     assert!(nodes(&mut visual, "Button", OPEN_CARD).is_empty());
-    assert!(app.read_with(&visual, |state, _| state.call.is_some()));
+    assert!(app.read_with(&visual, |state, _| state.prejoin.is_some()));
 }
 
 #[gpui_kit::test]
