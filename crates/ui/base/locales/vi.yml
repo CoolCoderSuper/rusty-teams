@@ -2655,6 +2655,8 @@ proposal:
   revision_unheard: "%{agent} chưa kết nối: %{feedback}"
   write_myself: "Tự viết"
 composer:
+  format_toolbar: "Thanh công cụ định dạng"
+  box_buttons: "Các nút của tin nhắn"
   apps:
     title: "Ứng dụng"
     back: "Quay lại"

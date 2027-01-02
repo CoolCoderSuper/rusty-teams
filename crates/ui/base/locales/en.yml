@@ -2655,6 +2655,8 @@ proposal:
   revision_unheard: "%{agent} is not connected: %{feedback}"
   write_myself: "Write it myself"
 composer:
+  format_toolbar: "Formatting toolbar"
+  box_buttons: "Message buttons"
   clip:
     camera: "Camera"
     windows: "Windows"

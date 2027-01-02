@@ -2655,6 +2655,8 @@ proposal:
   revision_unheard: "%{agent} nie je pripojený: %{feedback}"
   write_myself: "Napísať sám"
 composer:
+  format_toolbar: "Panel s nástrojmi formátovania"
+  box_buttons: "Tlačidlá správy"
   clip:
     camera: "Kamera"
     windows: "Okná"

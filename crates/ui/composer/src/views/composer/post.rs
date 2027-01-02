@@ -1,3 +1,4 @@
+use app_ui_kit::list_cursor::TabStop as _;
 use app_ui_kit::spoken::SpokenControl as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -607,6 +608,7 @@ impl Composer {
                 .when(active, |button| button.bg(theme::popup_hover()))
                 .hover(|button| button.bg(theme::popup_hover()))
                 .tooltip(|window, cx| Tooltip::new(tr(ANNOUNCEMENT_TOOLTIP)).build(window, cx))
+                .tab_stop_with_ring_inside()
                 .child(symbol(
                     "campaign",
                     COMPOSER_ICON_SIZE,
@@ -819,9 +821,12 @@ impl Composer {
                     .child(tr(POST_LABEL))
                     .when(!can_send, |button| button.opacity(0.4))
                     .when(can_send, |button| {
-                        button.cursor_pointer().on_click(
-                            cx.listener(|this, _, window, cx| this.submit_current(window, cx)),
-                        )
+                        button
+                            .cursor_pointer()
+                            .tab_stop_with_ring_inside()
+                            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                                this.send_from_button(event, window, cx)
+                            }))
                     }),
             )
     }

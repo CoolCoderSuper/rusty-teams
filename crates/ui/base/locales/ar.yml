@@ -2655,6 +2655,8 @@ proposal:
   revision_unheard: "%{agent} غير متصل: %{feedback}"
   write_myself: "سأكتبه بنفسي"
 composer:
+  format_toolbar: "شريط أدوات التنسيق"
+  box_buttons: "أزرار الرسالة"
   apps:
     title: "التطبيقات"
     back: "رجوع"

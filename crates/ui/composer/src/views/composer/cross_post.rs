@@ -160,12 +160,8 @@ impl Composer {
             option_row(tag, label, several == for_several, true, choose)
         };
         let options = [option(false, cx), option(true, cx)];
-        let close = cx.listener(|this, _: &MouseDownEvent, _, cx| {
-            this.cross_post_menu = false;
-            cx.notify();
-        });
         let heading = tr("cross_post.several_channels");
-        Some(self.option_menu(CROSS_POST_MENU_TAG, heading, options, close))
+        Some(self.option_menu(CROSS_POST_MENU_TAG, heading, options, cx))
     }
 
     pub(super) fn render_cross_post_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

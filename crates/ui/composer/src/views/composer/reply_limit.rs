@@ -1,4 +1,5 @@
 //! Who can answer a new post of a channel: everyone, or its author and the moderators.
+use app_ui_kit::list_cursor::TabStop as _;
 use app_ui_kit::spoken::read_heading;
 use gpui_kit::component::fluent::{
     MENU_ICON_LABEL_GAP, MENU_ICON_SLOT, MENU_ITEM_GAP, MENU_ITEM_HEIGHT, MENU_ITEM_PADDING_X,
@@ -69,12 +70,8 @@ impl Composer {
             )
         };
         let options = [option(false, cx), option(true, cx)];
-        let close = cx.listener(|this, _: &MouseDownEvent, _, cx| {
-            this.reply_limit_menu = false;
-            cx.notify();
-        });
         let heading = tr("composer.plus.who_can_reply");
-        Some(self.option_menu(REPLY_LIMIT_MENU_TAG, heading, options, close))
+        Some(self.option_menu(REPLY_LIMIT_MENU_TAG, heading, options, cx))
     }
 
     /// The choices of one setting of a post, beside the box.
@@ -83,11 +80,22 @@ impl Composer {
         tag: &'static str,
         heading: String,
         options: [Stateful<Div>; 2],
-        close: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+        cx: &Context<Self>,
     ) -> AnyElement {
         v_flex()
             .id(tag)
             .debug_selector(move || tag.into())
+            .role(Role::Menu)
+            .aria_label(heading.clone())
+            .map(|menu| {
+                self.with_menu_keys(
+                    menu,
+                    |this, window, cx| {
+                        this.close_plus_menus(window, cx);
+                    },
+                    cx,
+                )
+            })
             .map(|menu| self.beside_the_box(menu))
             .w(px(MENU_WIDTH))
             .max_w(relative(1.))
@@ -96,7 +104,9 @@ impl Composer {
             .rounded(px(10.))
             .flyout_surface()
             .occlude()
-            .on_mouse_down_out(close)
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                this.close_plus_menus(window, cx);
+            }))
             .child(
                 read_heading("composer-option-heading", heading)
                     .px(MENU_ITEM_PADDING_X)
@@ -152,6 +162,7 @@ pub(super) fn option_row(
         .when(enabled, |row| {
             row.cursor_pointer()
                 .hover(|row| row.bg(theme::popup_hover()))
+                .tab_stop_with_ring_inside()
                 .on_click(choose)
         })
 }

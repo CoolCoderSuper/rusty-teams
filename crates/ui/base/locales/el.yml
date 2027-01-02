@@ -2655,6 +2655,8 @@ proposal:
   revision_unheard: "Ο βοηθός AI %{agent} δεν είναι συνδεδεμένος: %{feedback}"
   write_myself: "Θα το γράψω εγώ"
 composer:
+  format_toolbar: "Γραμμή εργαλείων μορφοποίησης"
+  box_buttons: "Κουμπιά μηνύματος"
   clip:
     camera: "Κάμερα"
     windows: "Παράθυρα"

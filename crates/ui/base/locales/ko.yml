@@ -2655,6 +2655,8 @@ proposal:
   revision_unheard: "%{agent}이(가) 연결되어 있지 않습니다: %{feedback}"
   write_myself: "직접 작성"
 composer:
+  format_toolbar: "서식 도구 모음"
+  box_buttons: "메시지 단추"
   apps:
     title: "앱"
     back: "뒤로"

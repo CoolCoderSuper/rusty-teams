@@ -2655,6 +2655,8 @@ proposal:
   revision_unheard: "%{agent} не підключений: %{feedback}"
   write_myself: "Написати самостійно"
 composer:
+  format_toolbar: "Панель форматування"
+  box_buttons: "Кнопки повідомлення"
   clip:
     camera: "Камера"
     windows: "Windows"

@@ -1514,6 +1514,8 @@ contacts:
 search_page:
   did_you_mean: "¿Quiso decir %{suggestion}?"
 composer:
+  format_toolbar: "Barra de herramientas de formato"
+  box_buttons: "Botones del mensaje"
   schedule:
     suggestion: "¿Desea enviar un mensaje cuando su horario laboral comience el %{day} a las %{time}?"
   apps:

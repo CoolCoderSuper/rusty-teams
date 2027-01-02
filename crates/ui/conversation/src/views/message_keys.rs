@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use app_ui_kit::key_group::{Towards, focus_first_in, on_tab};
 use app_ui_kit::key_stops::{StopArea, with_key_stops};
 use app_ui_kit::list_cursor::opens_a_menu;
 use gpui_kit::base::actions::Confirm;
@@ -46,17 +47,6 @@ impl MessageKeys {
             .capture_any_mouse_down(move |_, _, cx| go_to(cx))
             .children(self.ring)
     }
-}
-
-actions!(inside_message, [NextStop, PreviousStop]);
-
-const KEY_CONTEXT: &str = "InsideMessage";
-
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("tab", NextStop, Some(KEY_CONTEXT)),
-        KeyBinding::new("shift-tab", PreviousStop, Some(KEY_CONTEXT)),
-    ]);
 }
 
 /// The replies of a post lie between its parts. They are messages of their own.
@@ -135,66 +125,6 @@ impl MessageParts {
             window.focus(&before, cx);
         }
     }
-}
-
-/// Gives the first control in `part` the keyboard, if there is one.
-fn focus_first_in(part: &FocusHandle, window: &mut Window, cx: &mut App) -> Option<FocusHandle> {
-    window.focus(part, cx);
-    window.focus_next(cx);
-    (window.focused(cx)).filter(|control| control != part && part.contains(control, window))
-}
-
-/// Gives the last control in `part` the keyboard, and says whether there is one.
-fn focus_last_in(part: &FocusHandle, window: &mut Window, cx: &mut App) -> bool {
-    let Some(first) = focus_first_in(part, window, cx) else {
-        return false;
-    };
-    let mut last = first.clone();
-    loop {
-        window.focus_next(cx);
-        match window.focused(cx) {
-            Some(next) if next != first && part.contains(&next, window) => last = next,
-            _ => break,
-        }
-    }
-    window.focus(&last, cx);
-    true
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum Towards {
-    Next,
-    Previous,
-}
-
-impl Towards {
-    pub(super) fn step(self, window: &mut Window, cx: &mut App) {
-        match self {
-            Towards::Next => window.focus_next(cx),
-            Towards::Previous => window.focus_prev(cx),
-        }
-    }
-
-    /// The control of `part` that comes first in this direction. Says whether there is one.
-    pub(super) fn enter(self, part: &FocusHandle, window: &mut Window, cx: &mut App) -> bool {
-        match self {
-            Towards::Next => focus_first_in(part, window, cx).is_some(),
-            Towards::Previous => focus_last_in(part, window, cx),
-        }
-    }
-}
-
-/// `go_on` runs instead of what the Tab key does in the rest of the window.
-pub(super) fn on_tab<E: InteractiveElement>(
-    element: E,
-    go_on: impl Fn(Towards, &mut Window, &mut App) + 'static,
-) -> E {
-    let go_on = Rc::new(go_on);
-    let go_back = go_on.clone();
-    element
-        .key_context(KEY_CONTEXT)
-        .on_action(move |_: &NextStop, window, cx| go_on(Towards::Next, window, cx))
-        .on_action(move |_: &PreviousStop, window, cx| go_back(Towards::Previous, window, cx))
 }
 
 /// What is drawn below a message or its replies, where the Tab key goes from the message.

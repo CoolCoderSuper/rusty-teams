@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+use app_ui_kit::key_group::{Towards, on_tab};
 use app_ui_kit::key_stops::StopArea;
 use gpui_kit::base::{GlobalState, POPUP_PRIORITY};
 use gpui_kit::component::h_flex;
@@ -10,7 +11,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::message_actions::{MenuActions, MessageMenu, picker_button, reaction_button};
-use super::message_keys::{Towards, on_tab};
 use super::toolbar_placement::TOOLBAR_HEIGHT;
 use crate::theme::ElevatedSurface as _;
 

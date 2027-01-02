@@ -1499,6 +1499,8 @@ contacts:
 search_page:
   did_you_mean: "Bedoelde u %{suggestion}?"
 composer:
+  format_toolbar: "Opmaakwerkbalk"
+  box_buttons: "Knoppen van het bericht"
   schedule:
     suggestion: "Een bericht verzenden wanneer hun werkuren beginnen op %{day} om %{time}?"
   apps:

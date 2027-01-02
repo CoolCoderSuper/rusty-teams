@@ -2655,6 +2655,8 @@ proposal:
   revision_unheard: "%{agent} bağlı değil: %{feedback}"
   write_myself: "Kendim yazacağım"
 composer:
+  format_toolbar: "Biçimlendirme araç çubuğu"
+  box_buttons: "İleti düğmeleri"
   clip:
     camera: "Kamera"
     windows: "Pencereler"

@@ -1,4 +1,5 @@
 use super::*;
+use app_ui_kit::key_group::TabIn;
 use gpui_kit::{DispatchPhase, MouseDownEvent, MouseUpEvent, canvas};
 
 use super::format_menus::FormatPopup;
@@ -93,6 +94,7 @@ impl Composer {
         .flatten()
         .collect();
         if menus.is_empty() {
+            self.menu_keys.leave_keyboard();
             return None;
         }
         let layer = div().absolute().inset_0().children(menus);
@@ -100,6 +102,54 @@ impl Composer {
         Some(match below {
             true => deferred(layer).into_any_element(),
             false => layer.into_any_element(),
+        })
+    }
+
+    /// The menus of the plus button. Says whether one was open.
+    pub(super) fn close_plus_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let menus = [
+            &mut self.plus_menu,
+            &mut self.delivery_menu,
+            &mut self.reply_limit_menu,
+            &mut self.cross_post_menu,
+        ];
+        let was_open = menus
+            .into_iter()
+            .fold(false, |open, menu| std::mem::take(menu) | open);
+        if was_open {
+            if self.menu_keys.has_keyboard(window, cx) {
+                self.focus(window, cx);
+            }
+            cx.notify();
+        }
+        was_open
+    }
+
+    /// Send gets disabled with the empty box, so the keyboard goes back to the text.
+    pub(super) fn send_from_button(
+        &mut self,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.is_keyboard() {
+            self.focus(window, cx);
+        }
+        self.submit_current(window, cx);
+    }
+
+    /// The arrow keys and Tab stay in the menu.
+    pub(super) fn with_menu_keys(
+        &self,
+        menu: Stateful<Div>,
+        escape: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let composer = cx.weak_entity();
+        (self.menu_keys).hold(menu, TabIn::Menu, move |window, cx| {
+            composer
+                .update(cx, |this, cx| escape(this, window, cx))
+                .ok();
         })
     }
 

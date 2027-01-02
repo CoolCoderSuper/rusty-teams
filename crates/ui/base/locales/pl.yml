@@ -2655,6 +2655,8 @@ proposal:
   revision_unheard: "%{agent} nie jest połączony: %{feedback}"
   write_myself: "Napisz samodzielnie"
 composer:
+  format_toolbar: "Pasek narzędzi formatowania"
+  box_buttons: "Przyciski wiadomości"
   apps:
     title: "Aplikacje"
     back: "Wstecz"

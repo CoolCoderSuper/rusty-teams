@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use app_ui_kit::key_stops::StopScroll;
+use app_ui_kit::list_cursor::TabStop as _;
 use app_ui_kit::spoken::{SpokenControl as _, joined};
 use chrono::{DateTime, Utc};
 use gpui_kit::component::fluent::{
@@ -150,6 +152,7 @@ impl Composer {
                 window.prevent_default();
                 cx.stop_propagation();
             })
+            .tab_stop_with_ring_inside()
             .on_click(cx.listener(|this, _, window, cx| this.toggle_attach_menu(window, cx)))
     }
 
@@ -172,6 +175,7 @@ impl Composer {
             return;
         }
         self.attach_menu.open = true;
+        self.menu_scroll = StopScroll::default();
         self.plus_menu = false;
         self.load_recent_cloud_files(cx);
         let input = self.attach_search_input(window, cx);
@@ -496,6 +500,7 @@ impl Composer {
                     .text_color(theme::text())
                     .child(tr("composer.attach.cloud_files")),
             )
+            .tab_stop_with_ring_inside()
             .on_click(cx.listener(|this, _, window, cx| this.open_cloud_picker(window, cx)));
         let upload = h_flex()
             .id("composer-attach-upload")
@@ -516,6 +521,7 @@ impl Composer {
                     .text_color(theme::text())
                     .child(tr(UPLOAD_LABEL)),
             )
+            .tab_stop_with_ring_inside()
             .on_click(cx.listener(|this, _, window, cx| {
                 this.close_attach_menu(window, cx);
                 this.open_picker(window, cx);
@@ -524,6 +530,17 @@ impl Composer {
             v_flex()
                 .id(ATTACH_MENU_TAG)
                 .debug_selector(|| ATTACH_MENU_TAG.into())
+                .role(Role::Menu)
+                .aria_label(tr(BUTTON_LABEL))
+                .map(|menu| {
+                    self.with_menu_keys(
+                        menu,
+                        |this, window, cx| {
+                            this.close_attach_menu(window, cx);
+                        },
+                        cx,
+                    )
+                })
                 .map(|menu| self.beside_the_box(menu))
                 .w(px(MENU_WIDTH))
                 .max_w(relative(1.))
@@ -551,7 +568,8 @@ impl Composer {
                         .max_h(px(LIST_MAX_HEIGHT))
                         .px(MENU_LIST_PADDING)
                         .overflow_y_scrollbar()
-                        .children(body),
+                        .track_scroll(&self.menu_scroll.handle)
+                        .child(self.menu_scroll.content(v_flex().children(body))),
                 )
                 .child(div().w_full().h(px(1.)).bg(theme::border()))
                 .child(div().px(MENU_LIST_PADDING).child(browse).child(upload))
@@ -613,6 +631,7 @@ impl Composer {
                             .child(opened)
                     })),
             )
+            .tab_stop_with_ring_inside()
             .on_press(cx.listener(move |this, _, window, cx| {
                 this.attach_cloud_file(picked.clone(), window, cx)
             }))

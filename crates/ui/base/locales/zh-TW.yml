@@ -2655,6 +2655,8 @@ proposal:
   revision_unheard: "%{agent} 未連線：%{feedback}"
   write_myself: "我自己寫"
 composer:
+  format_toolbar: "格式設定工具列"
+  box_buttons: "訊息按鈕"
   apps:
     title: "應用程式"
     back: "返回"

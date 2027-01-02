@@ -2304,6 +2304,8 @@ proposal:
   edit: 編集
   discard: 破棄
 composer:
+  format_toolbar: "書式ツール バー"
+  box_buttons: "メッセージのボタン"
   clip:
     camera: "カメラ"
     windows: "ウィンドウ"

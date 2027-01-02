@@ -1,4 +1,6 @@
 use super::*;
+use app_ui_kit::key_group::TabIn;
+use app_ui_kit::key_stops::with_key_stops;
 
 use super::COMPOSER_BUTTON_INSET;
 use super::COMPOSER_BUTTON_SIZE;
@@ -143,6 +145,10 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The menus and the formats work on what has the keyboard, and that is the text.
+        if button != FormatButton::More && self.bar_keys.has_keyboard(window, cx) {
+            self.focus(window, cx);
+        }
         if !button.opens_popup() {
             self.format_overflow = false;
         }
@@ -187,7 +193,12 @@ impl Composer {
             FormatButton::CodeBlock => self.toggle_code_block(window, cx),
             FormatButton::Rule => self.insert_rule(window, cx),
             FormatButton::FontSize => self.toggle_format_popup(FormatPopup::FontSize, cx),
-            FormatButton::More => self.toggle_format_overflow(cx),
+            FormatButton::More => {
+                self.toggle_format_overflow(cx);
+                if self.format_overflow && window.last_input_was_keyboard() {
+                    self.overflow_keys.take_keyboard();
+                }
+            }
         }
     }
     fn typing_state(
@@ -780,8 +791,19 @@ impl Composer {
         let on_press = self.format_press_handler(cx);
         let fit = self.format_bar_fit();
         let mut overlay = |button| self.render_format_overlay(button, &fit.overflow, window, cx);
-        let row = format_toolbar::render_format_bar(&fit, &state_of, on_press, &mut overlay);
-        v_flex()
+        let row = with_key_stops(true, || {
+            format_toolbar::render_format_bar(&fit, &state_of, on_press, &mut overlay)
+        });
+        let back_to_text =
+            cx.listener(|this, (): &(), window, cx| this.leave_format_bar(window, cx));
+        let bar = v_flex()
+            .id("composer-format-bar")
+            .role(Role::Toolbar)
+            .aria_label(tr("composer.format_toolbar"));
+        (self.bar_keys)
+            .hold(bar, TabIn::Toolbar, move |window, cx| {
+                back_to_text(&(), window, cx)
+            })
             .debug_selector(|| COMPOSER_FORMAT_BAR_TAG.into())
             .w_full()
             .child(

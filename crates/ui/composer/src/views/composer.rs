@@ -1,3 +1,5 @@
+use app_ui_kit::key_group::KeyGroup;
+use app_ui_kit::key_stops::StopScroll;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -420,6 +422,14 @@ pub struct Composer {
     cross_post_channels: Option<Vec<String>>,
     cross_post_menu: bool,
     plus_menu: bool,
+    /// The format bar, the buttons of the box, and the menus beside the box.
+    bar_keys: KeyGroup,
+    button_keys: KeyGroup,
+    menu_keys: KeyGroup,
+    overflow_keys: KeyGroup,
+    menu_scroll: StopScroll,
+    /// The button of a voice message becomes its Send button, and keeps the keyboard.
+    voice_keys: FocusHandle,
     app_picker: Option<app_picker::AppPicker>,
     /// What apps made for the message.
     app_cards: Vec<teams_core::OutgoingCard>,
@@ -621,6 +631,12 @@ impl Composer {
             delivery_menu: false,
             reply_limit_menu: false,
             plus_menu: false,
+            bar_keys: KeyGroup::new(cx),
+            button_keys: KeyGroup::new(cx),
+            menu_keys: KeyGroup::new(cx),
+            overflow_keys: KeyGroup::new(cx),
+            menu_scroll: StopScroll::default(),
+            voice_keys: cx.focus_handle().tab_index(0).tab_stop(true),
             app_picker: None,
             app_cards: Vec::new(),
             menus_at_press: menu_press::OpenMenus::default(),

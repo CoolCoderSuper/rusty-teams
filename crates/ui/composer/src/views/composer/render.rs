@@ -1,5 +1,7 @@
 use super::menu_keys::MenuKey;
 use super::*;
+use app_ui_kit::key_group::TabIn;
+use app_ui_kit::list_cursor::TabStop as _;
 use app_ui_kit::spoken::{SpokenControl as _, joined, read_news};
 
 use app_ui_kit::render::elements::emoji_text;
@@ -445,7 +447,10 @@ impl Render for Composer {
                 button
                     .cursor_pointer()
                     .hover(|button| button.bg(theme::popup_hover()))
-                    .on_click(cx.listener(|this, _, window, cx| this.submit_current(window, cx)))
+                    .tab_stop_with_ring_inside()
+                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                        this.send_from_button(event, window, cx)
+                    }))
             });
         let fun = can_attach.then(|| {
             let picker = self.fun_picker.clone();
@@ -526,14 +531,24 @@ impl Render for Composer {
                     window.prevent_default();
                     cx.stop_propagation();
                 })
+                .tab_stop_with_ring_inside()
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_format_bar(window, cx)))
         });
         let format_bar = format_open.then(|| self.render_format_bar(window, cx));
         let rewrite_row = self.render_rewrite_panel(cx);
         let rewriting = rewrite_row.is_some() && !post_layout;
+        let back_to_text = cx.listener(|this, (): &(), window, cx| this.focus(window, cx));
         let table_remove = (!format_open && self.in_table(window, cx))
             .then(|| self.compact_table_remove_button(cx));
-        let actions = h_flex()
+        let actions = self
+            .button_keys
+            .hold(
+                h_flex().id("composer-actions"),
+                TabIn::Toolbar,
+                move |window, cx| back_to_text(&(), window, cx),
+            )
+            .role(Role::Toolbar)
+            .aria_label(tr("composer.box_buttons"))
             .debug_selector(|| COMPOSER_ACTIONS_TAG.into())
             .flex_none()
             .gap(px(COMPOSER_BUTTON_INSET))
@@ -1034,6 +1049,8 @@ impl Render for Composer {
                 if this.side_input_focused(window, cx) {
                     return;
                 }
+                this.close_menus_with_keys();
+                cx.notify();
                 if this.table_key(TableKey::Next, window, cx) {
                     cx.stop_propagation();
                 } else if this.link_editor.is_some() {
@@ -1051,6 +1068,8 @@ impl Render for Composer {
                 if this.side_input_focused(window, cx) {
                     return;
                 }
+                this.close_menus_with_keys();
+                cx.notify();
                 if this.table_key(TableKey::Previous, window, cx)
                     || this.step_link_field(true, window, cx)
                     || (this.link_editor.is_none() && this.indent(true, window, cx))
@@ -1120,6 +1139,10 @@ impl Render for Composer {
                         this.focus(window, cx);
                         cx.stop_propagation();
                     }
+                    return;
+                }
+                if this.close_plus_menus(window, cx) {
+                    cx.stop_propagation();
                     return;
                 }
                 if this.table_picker.take().is_some()

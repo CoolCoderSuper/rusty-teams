@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+use app_ui_kit::key_group::TabIn;
 use app_ui_kit::spoken::SpokenControl as _;
 use app_ui_kit::suggestions::row_announcement;
 use gpui_kit::component::{h_flex, tooltip::Tooltip, v_flex};
@@ -219,6 +220,15 @@ impl Composer {
         cx.notify();
     }
 
+    /// Escape closes what the bar opened, and the keyboard goes back to the text.
+    pub(super) fn leave_format_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.table_picker = None;
+        self.table_menu = None;
+        self.close_format_popups();
+        self.focus(window, cx);
+        cx.notify();
+    }
+
     pub(super) fn toggle_format_overflow(&mut self, cx: &mut Context<Self>) {
         self.table_picker = None;
         self.table_menu = None;
@@ -243,16 +253,29 @@ impl Composer {
     }
 
     pub(super) fn render_overflow_surface(&self, menu: Div, cx: &mut Context<Self>) -> AnyElement {
-        menu.id("format-overflow-menu")
+        let composer = cx.weak_entity();
+        let menu = menu
+            .id("format-overflow-menu")
+            .role(Role::Menu)
+            .aria_label(tr("composer.format.more"));
+        (self.overflow_keys)
+            .hold(menu, TabIn::Menu, move |window, cx| {
+                composer
+                    .update(cx, |this, cx| this.leave_format_bar(window, cx))
+                    .ok();
+            })
             .rounded(px(10.))
             .flyout_surface()
             .occlude()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                 let nested_open = this.format_popup.is_some()
                     || this.table_picker.is_some()
                     || this.table_menu.is_some();
                 if !nested_open {
                     this.format_overflow = false;
+                    if this.overflow_keys.has_keyboard(window, cx) {
+                        this.focus(window, cx);
+                    }
                     cx.notify();
                 }
             }))

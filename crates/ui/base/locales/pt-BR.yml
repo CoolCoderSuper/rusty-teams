@@ -2655,6 +2655,8 @@ proposal:
   revision_unheard: "Sem conexão com %{agent}: %{feedback}"
   write_myself: "Escrever por conta própria"
 composer:
+  format_toolbar: "Barra de ferramentas de formatação"
+  box_buttons: "Botões da mensagem"
   apps:
     title: "Aplicativos"
     back: "Voltar"

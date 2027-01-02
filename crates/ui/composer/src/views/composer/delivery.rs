@@ -1,3 +1,4 @@
+use app_ui_kit::list_cursor::TabStop as _;
 use app_ui_kit::spoken::{SpokenControl as _, joined};
 use gpui_kit::component::fluent::{
     MENU_ICON_LABEL_GAP, MENU_ICON_SLOT, MENU_ITEM_GAP, MENU_ITEM_HEIGHT, MENU_ITEM_PADDING_X,
@@ -11,8 +12,8 @@ use store::MessageImportance;
 
 use super::{COMPOSER_BUTTON_INSET, COMPOSER_BUTTON_SIZE, COMPOSER_ICON_SIZE, Composer};
 use crate::delivery_options::{
-    DeliveryOption, UrgentAvailability, allowed_importance, delivery_options, urgent_banner,
-    urgent_too_many_members,
+    DeliveryOption, UrgentAvailability, allowed_importance, delivery_button_title,
+    delivery_options, urgent_banner, urgent_too_many_members,
 };
 use crate::i18n::tr;
 use crate::importance::importance_label;
@@ -117,6 +118,17 @@ impl Composer {
             v_flex()
                 .id("delivery-menu")
                 .debug_selector(|| DELIVERY_MENU_TAG.into())
+                .role(Role::Menu)
+                .aria_label(delivery_button_title())
+                .map(|menu| {
+                    self.with_menu_keys(
+                        menu,
+                        |this, window, cx| {
+                            this.close_plus_menus(window, cx);
+                        },
+                        cx,
+                    )
+                })
                 .map(|menu| self.beside_the_box(menu))
                 .w(px(MENU_WIDTH))
                 .max_w(relative(1.))
@@ -125,9 +137,8 @@ impl Composer {
                 .rounded(px(10.))
                 .flyout_surface()
                 .occlude()
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.delivery_menu = false;
-                    cx.notify();
+                .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                    this.close_plus_menus(window, cx);
                 }))
                 .children(rows)
                 .into_any_element(),
@@ -198,6 +209,7 @@ impl Composer {
         let importance = option.importance;
         row.cursor_pointer()
             .hover(|row| row.bg(theme::popup_hover()))
+            .tab_stop_with_ring_inside()
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.choose_importance(importance, window, cx)
             }))

@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use app_ui_kit::list_cursor::TabStop as _;
 use gpui_kit::component::h_flex;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -281,7 +282,15 @@ impl Composer {
                 button
                     .cursor_pointer()
                     .hover(|button| button.bg(theme::popup_hover()))
-                    .on_click(cx.listener(|this, _, _, cx| this.press_voice(cx)))
+                    .tab_stop_with_ring_inside()
+                    .track_focus(&self.voice_keys)
+                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                        // The button goes, or can't be pressed, while the message is sent.
+                        if event.is_keyboard() && this.voice.is_some() {
+                            this.focus(window, cx);
+                        }
+                        this.press_voice(cx)
+                    }))
             });
         let Some(seconds) = time else {
             return Some(h_flex().flex_none().child(main));
@@ -294,8 +303,12 @@ impl Composer {
         .cursor_pointer()
         .hover(|button| button.bg(theme::popup_hover()))
         .child(symbol("delete", COMPOSER_ICON_SIZE, theme::text_muted()))
-        .on_click(cx.listener(|this, _, _, cx| {
+        .tab_stop_with_ring_inside()
+        .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
             this.drop_voice();
+            if event.is_keyboard() {
+                this.focus(window, cx);
+            }
             cx.notify();
         }));
         Some(

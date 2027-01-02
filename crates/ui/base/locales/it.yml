@@ -2655,6 +2655,8 @@ proposal:
   revision_unheard: "%{agent} non è connesso: %{feedback}"
   write_myself: "Scrivi tu"
 composer:
+  format_toolbar: "Barra degli strumenti di formattazione"
+  box_buttons: "Pulsanti del messaggio"
   clip:
     camera: "Videocamera"
     windows: "Finestre"

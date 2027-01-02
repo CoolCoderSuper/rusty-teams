@@ -1,3 +1,4 @@
+use app_ui_kit::list_cursor::TabStop as _;
 use app_ui_kit::spoken::SpokenControl as _;
 use gpui_kit::component::fluent::{
     MENU_ICON_LABEL_GAP, MENU_ICON_SLOT, MENU_ITEM_GAP, MENU_ITEM_HEIGHT, MENU_ITEM_PADDING_X,
@@ -92,6 +93,16 @@ impl PlusAction {
     }
 }
 
+impl PlusAction {
+    /// Another menu beside the box, in place of this one.
+    fn opens_a_menu(self) -> bool {
+        matches!(
+            self,
+            PlusAction::DeliveryOptions | PlusAction::WhoCanReply | PlusAction::SeveralChannels
+        )
+    }
+}
+
 impl Composer {
     /// An edit offers what it can change in the message.
     fn offers_plus_menu(&self, cx: &App) -> bool {
@@ -133,8 +144,12 @@ impl Composer {
                     window.prevent_default();
                     cx.stop_propagation();
                 })
-                .on_click(cx.listener(|this, _, _, cx| {
+                .tab_stop_with_ring_inside()
+                .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                     this.plus_menu = !(this.plus_menu || this.menus_at_press.plus);
+                    if this.plus_menu && event.is_keyboard() {
+                        this.menu_keys.take_keyboard();
+                    }
                     this.delivery_menu = false;
                     this.reply_limit_menu = false;
                     this.cross_post_menu = false;
@@ -171,6 +186,17 @@ impl Composer {
             v_flex()
                 .id(PLUS_MENU_TAG)
                 .debug_selector(|| PLUS_MENU_TAG.into())
+                .role(Role::Menu)
+                .aria_label(tr(PLUS_TITLE))
+                .map(|menu| {
+                    self.with_menu_keys(
+                        menu,
+                        |this, window, cx| {
+                            this.close_plus_menus(window, cx);
+                        },
+                        cx,
+                    )
+                })
                 .map(|menu| self.beside_the_box(menu))
                 .w(px(MENU_WIDTH))
                 .max_w(relative(1.))
@@ -179,9 +205,8 @@ impl Composer {
                 .rounded(px(10.))
                 .flyout_surface()
                 .occlude()
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.plus_menu = false;
-                    cx.notify();
+                .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                    this.close_plus_menus(window, cx);
                 }))
                 .children(rows)
                 .into_any_element(),
@@ -217,9 +242,17 @@ impl Composer {
                     .text_color(theme::text())
                     .child(action.label()),
             )
-            .on_click(
-                cx.listener(move |this, _, window, cx| this.run_plus_action(action, window, cx)),
-            )
+            .tab_stop_with_ring_inside()
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if event.is_keyboard() {
+                    // The row goes with its menu.
+                    this.focus(window, cx);
+                    if action.opens_a_menu() {
+                        this.menu_keys.take_keyboard();
+                    }
+                }
+                this.run_plus_action(action, window, cx)
+            }))
     }
 
     pub(super) fn run_plus_action(

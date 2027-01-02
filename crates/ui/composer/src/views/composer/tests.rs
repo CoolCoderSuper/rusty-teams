@@ -394,6 +394,7 @@ mod keys {
     fn typist(cx: &mut TestAppContext) -> Typist<'_> {
         let (handle, composer) = demo_composer(cx);
         cx.update(super::super::bind_keys);
+        cx.update(app_ui_kit::key_group::bind_keys);
         let mut typist = Typist {
             cx,
             handle,
@@ -3383,6 +3384,218 @@ two https://c.d"
             );
             assert_eq!(typist.value(), "");
         }
+    }
+
+    /// Presses the key and tells the name of the control that has the keyboard then.
+    fn goes_to(typist: &mut Typist<'_>, key: &str) -> String {
+        typist.press(key);
+        let mut name = String::new();
+        typist.act(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let focused = tree["gpui_focus"].as_str().unwrap_or_default();
+            let label = &tree["nodes"][focused]["aria"]["label"];
+            name = label.as_str().unwrap_or_default().to_owned();
+        });
+        name
+    }
+
+    /// A button is pressed when the key comes up.
+    fn presses(typist: &mut Typist<'_>, key: &str) -> String {
+        typist.act(|window, cx| {
+            let keystroke = gpui_kit::Keystroke::parse(key).unwrap();
+            window.dispatch_event(
+                gpui_kit::PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui_kit::PlatformInput::KeyUp(gpui_kit::KeyUpEvent { keystroke }),
+                cx,
+            );
+        });
+        goes_to(typist, "f20")
+    }
+
+    #[gpui_kit::test]
+    fn the_buttons_of_the_box_work_with_the_keyboard(cx: &mut TestAppContext) {
+        let _english = crate::i18n::locale_test_lock();
+        let mut typist = typist(cx);
+        typist.act(|window, _| window.activate_a11y_for_test());
+        typist.type_text("ab");
+        assert!(goes_to(&mut typist, "tab").starts_with("Show Formatting options"));
+        assert_eq!(goes_to(&mut typist, "left"), "Actions and apps");
+        assert_eq!(goes_to(&mut typist, "left"), "Attach file");
+        assert!(goes_to(&mut typist, "escape").starts_with("Type a message"));
+
+        goes_to(&mut typist, "tab");
+        goes_to(&mut typist, "left");
+        let first = presses(&mut typist, "enter");
+        assert_eq!(first, "Schedule message");
+        assert_eq!(goes_to(&mut typist, "tab"), "Set delivery options");
+        assert!(presses(&mut typist, "space").starts_with("Standard"));
+        assert!(goes_to(&mut typist, "down").starts_with("Important"));
+        assert!(presses(&mut typist, "enter").starts_with("Type a message"));
+        let composer = typist.composer.clone();
+        let importance = typist.cx.read(|cx| composer.read(cx).importance);
+        assert_eq!(importance, store::MessageImportance::High);
+
+        goes_to(&mut typist, "tab");
+        assert_eq!(goes_to(&mut typist, "tab"), "Send");
+        assert!(presses(&mut typist, "enter").starts_with("Type a message"));
+        let blank = typist.cx.read(|cx| composer.read(cx).draft.is_blank());
+        assert!(blank);
+    }
+
+    #[gpui_kit::test]
+    fn the_format_bar_is_one_stop_of_the_tab_key(cx: &mut TestAppContext) {
+        let _english = crate::i18n::locale_test_lock();
+        let mut typist = typist(cx);
+        typist.act(|window, _| window.activate_a11y_for_test());
+        typist.type_text("ab");
+        goes_to(&mut typist, "tab");
+        assert!(presses(&mut typist, "enter").starts_with("Type a message"));
+        assert!(!goes_to(&mut typist, "shift-tab").starts_with("Type a message"));
+        assert!(goes_to(&mut typist, "right").starts_with("Bold"));
+        assert!(goes_to(&mut typist, "tab").starts_with("Type a message"));
+        goes_to(&mut typist, "shift-tab");
+        goes_to(&mut typist, "right");
+        assert!(presses(&mut typist, "enter").starts_with("Type a message"));
+        typist.type_text("c");
+        let composer = typist.composer.clone();
+        let is_bold = typist.cx.read(|cx| {
+            let marks = composer.read(cx).draft.marks();
+            marks
+                .iter()
+                .any(|mark| mark.kind == teams_core::MarkKind::Bold)
+        });
+        assert!(is_bold);
+    }
+
+    #[gpui_kit::test]
+    fn a_menu_of_the_format_bar_opens_and_takes_the_arrows(cx: &mut TestAppContext) {
+        let _english = crate::i18n::locale_test_lock();
+        let mut typist = typist(cx);
+        typist.act(|window, _| window.activate_a11y_for_test());
+        typist.type_text("ab");
+        typist.press("cmd-a");
+        goes_to(&mut typist, "tab");
+        presses(&mut typist, "enter");
+        let composer = typist.composer.clone();
+        for _ in 0..2 {
+            goes_to(&mut typist, "shift-tab");
+            let found = (0..30).any(|_| goes_to(&mut typist, "right") == "Font size");
+            assert!(found);
+            presses(&mut typist, "enter");
+            assert!(
+                typist
+                    .cx
+                    .read(|cx| composer.read(cx).format_popup.is_some())
+            );
+            goes_to(&mut typist, "tab");
+            assert!(
+                typist
+                    .cx
+                    .read(|cx| composer.read(cx).format_popup.is_none())
+            );
+            goes_to(&mut typist, "escape");
+        }
+    }
+
+    /// Walks left from the first button of the box to the one with this name, and presses it.
+    fn press_button(typist: &mut Typist<'_>, name: &str) -> String {
+        goes_to(typist, "tab");
+        let found = (0..12).any(|_| goes_to(typist, "left") == name);
+        assert!(found, "{name}");
+        presses(typist, "enter")
+    }
+
+    #[gpui_kit::test]
+    fn the_keyboard_stays_in_the_menus_of_the_box(cx: &mut TestAppContext) {
+        let _english = crate::i18n::locale_test_lock();
+        let mut typist = typist(cx);
+        typist.act(|window, _| window.activate_a11y_for_test());
+        typist.type_text("ab");
+        let search = press_button(&mut typist, "Attach file");
+        typist.type_text("x");
+        assert_eq!(goes_to(&mut typist, "right"), search);
+        assert_eq!(goes_to(&mut typist, "backspace"), search);
+        let last = goes_to(&mut typist, "up");
+        assert_ne!(last, search);
+        assert_eq!(goes_to(&mut typist, "tab"), search);
+        assert!(goes_to(&mut typist, "escape").starts_with("Type a message"));
+
+        press_button(&mut typist, "Actions and apps");
+        assert!(goes_to(&mut typist, "escape").starts_with("Type a message"));
+        let composer = typist.composer.clone();
+        assert!(!typist.cx.read(|cx| composer.read(cx).plus_menu));
+    }
+
+    #[gpui_kit::test]
+    fn an_app_is_opened_with_the_keyboard(cx: &mut TestAppContext) {
+        let _english = crate::i18n::locale_test_lock();
+        let mut typist = typist(cx);
+        typist.act(|window, _| window.activate_a11y_for_test());
+        let composer = typist.composer.clone();
+        typist.act(|window, cx| {
+            composer.update(cx, |composer, cx| {
+                composer.set_conversation("a", window, cx);
+            })
+        });
+        typist.type_text("ab");
+        press_button(&mut typist, "Actions and apps");
+        assert_eq!(goes_to(&mut typist, "up"), "Apps");
+        let search = presses(&mut typist, "enter");
+        typist.cx.run_until_parked();
+        let app = goes_to(&mut typist, "down");
+        assert_ne!(app, search);
+        presses(&mut typist, "enter");
+        assert!(typist.cx.read(|cx| composer.read(cx).app_picker.is_some()));
+        goes_to(&mut typist, "shift-tab");
+        assert_eq!(goes_to(&mut typist, "escape"), search);
+        assert!(goes_to(&mut typist, "escape").starts_with("Type a message"));
+    }
+
+    #[gpui_kit::test]
+    fn the_emoji_picker_keeps_its_own_keys(cx: &mut TestAppContext) {
+        let _english = crate::i18n::locale_test_lock();
+        let mut typist = typist(cx);
+        typist.act(|window, _| window.activate_a11y_for_test());
+        typist.type_text("ab");
+        let search = press_button(&mut typist, "Emoji, GIFs and Stickers");
+        assert!(!search.is_empty());
+        assert_eq!(goes_to(&mut typist, "left"), search);
+    }
+
+    #[gpui_kit::test]
+    fn the_formats_that_do_not_fit_are_reached_with_the_keyboard(cx: &mut TestAppContext) {
+        let _english = crate::i18n::locale_test_lock();
+        let mut typist = typist(cx);
+        typist.act(|window, _| window.activate_a11y_for_test());
+        typist.type_text("ab");
+        goes_to(&mut typist, "tab");
+        presses(&mut typist, "enter");
+        let composer = typist.composer.clone();
+        typist.cx.simulate_window_resize(
+            typist.handle,
+            gpui_kit::size(gpui_kit::px(420.), gpui_kit::px(700.)),
+        );
+        typist.act(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+        });
+        assert_eq!(goes_to(&mut typist, "shift-tab"), "More options");
+        let first = presses(&mut typist, "enter");
+        assert_ne!(first, "More options");
+        assert_ne!(goes_to(&mut typist, "down"), first);
+        assert_eq!(goes_to(&mut typist, "up"), first);
+        assert!(goes_to(&mut typist, "escape").starts_with("Type a message"));
+        assert!(!typist.cx.read(|cx| composer.read(cx).format_overflow));
     }
 
     #[gpui_kit::test]

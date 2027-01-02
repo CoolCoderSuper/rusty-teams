@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use app_ui_kit::key_stops::key_stops_wanted;
+use app_ui_kit::list_cursor::TabStop as _;
 use app_ui_kit::spoken::{SpokenControl as _, joined, read_news};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Align, Placement as Side, Positioner};
@@ -500,6 +502,9 @@ pub(super) fn button(
                             .bg(theme::accent()),
                     )
                 })
+                .when(key_stops_wanted(), |button| {
+                    button.tab_stop_with_ring_inside()
+                })
                 .on_click(move |_, window, cx| on_press(format, window, cx))
         })
         .children(overlay.map(overlay_beside))
@@ -680,6 +685,9 @@ fn menu_row(
             row.cursor_pointer()
                 .when(on, |row| row.bg(theme::accent().opacity(ACTIVE_ALPHA)))
                 .hover(|row| row.bg(theme::popup_hover()))
+                .when(key_stops_wanted(), |button| {
+                    button.tab_stop_with_ring_inside()
+                })
                 .on_click(move |_, window, cx| on_press(format, window, cx))
         })
         .children(overlay.map(overlay_beside))

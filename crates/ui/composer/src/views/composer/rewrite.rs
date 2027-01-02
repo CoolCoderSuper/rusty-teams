@@ -2,6 +2,7 @@ use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::ops::Range;
 
+use app_ui_kit::list_cursor::TabStop as _;
 use app_ui_kit::spoken::SpokenControl as _;
 use gpui_kit::component::fluent::{
     MENU_ITEM_GAP, MENU_ITEM_HEIGHT, MENU_ITEM_PADDING_X, MENU_LIST_PADDING,
@@ -164,6 +165,7 @@ impl Composer {
                     window.prevent_default();
                     cx.stop_propagation();
                 })
+                .tab_stop_with_ring_inside()
                 .on_click(cx.listener(|this, _, window, cx| this.open_rewrite(window, cx))),
         )
     }

@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use app_cards::views::adaptive_card::card_view;
 use app_cards::views::dialog_overlay::app_icon;
+use app_ui_kit::key_stops::{StopScroll, with_key_stops};
+use app_ui_kit::list_cursor::TabStop as _;
 use app_ui_kit::spoken::{SpokenControl as _, joined, read_news};
 use gpui_kit::component::fluent::{
     MENU_ICON_LABEL_GAP, MENU_ITEM_GAP, MENU_ITEM_HEIGHT, MENU_ITEM_PADDING_X, MENU_LIST_PADDING,
@@ -118,6 +120,7 @@ impl Composer {
             }
         });
         input.update(cx, |input, cx| input.focus(window, cx));
+        self.menu_scroll = StopScroll::default();
         self.app_picker = Some(AppPicker {
             apps: Listing::Loading,
             open: None,
@@ -240,6 +243,7 @@ impl Composer {
         let Some(picker) = &mut self.app_picker else {
             return;
         };
+        self.menu_scroll = StopScroll::default();
         picker.open = Some(OpenApp {
             app,
             search: None,
@@ -247,7 +251,13 @@ impl Composer {
         });
         match search {
             Some(search) => self.show_app_search(search, window, cx),
-            None => cx.notify(),
+            None => {
+                // The row with the keyboard is gone, and this app has no search field.
+                if self.menu_keys.has_keyboard(window, cx) {
+                    self.menu_keys.take_keyboard();
+                }
+                cx.notify();
+            }
         }
     }
 
@@ -282,6 +292,7 @@ impl Composer {
         let Some(picker) = &mut self.app_picker else {
             return;
         };
+        self.menu_scroll = StopScroll::default();
         picker.open = None;
         picker.generation += 1;
         picker.task = None;
@@ -530,6 +541,12 @@ impl Composer {
                 Some(open) => open.app.name.clone(),
                 None => tr("composer.apps.title"),
             })
+            .map(|menu| {
+                let escape = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    this.escape_app_picker(window, cx);
+                };
+                self.with_menu_keys(menu, escape, cx)
+            })
             .map(|menu| self.beside_the_box(menu))
             .w(px(MENU_WIDTH))
             .max_w(relative(1.))
@@ -538,18 +555,14 @@ impl Composer {
             .rounded(px(10.))
             .flyout_surface()
             .occlude()
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && this.escape_app_picker(window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
             .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                 this.close_app_picker(window, cx);
             }));
-        Some(match &picker.open {
+        let menu = with_key_stops(true, || match &picker.open {
             Some(open) => self.render_open_app(menu, picker, open, cx),
             None => self.render_app_list(menu, picker, cx),
-        })
+        });
+        Some(menu.into_any_element())
     }
 
     fn render_app_list(
@@ -557,7 +570,7 @@ impl Composer {
         menu: Stateful<Div>,
         picker: &AppPicker,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Stateful<Div> {
         let body = match &picker.apps {
             Listing::Loading => vec![note(tr("composer.attach.loading"))],
             Listing::Failed(reason) => vec![note(reason.clone())],
@@ -574,8 +587,7 @@ impl Composer {
             }
         };
         menu.child(field(&picker.input))
-            .child(list("composer-app-list", body))
-            .into_any_element()
+            .child(list("composer-app-list", body, &self.menu_scroll))
     }
 
     fn app_row(&self, index: usize, app: &ChatApp, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -602,7 +614,7 @@ impl Composer {
         picker: &AppPicker,
         open: &OpenApp,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Stateful<Div> {
         let app = &open.app;
         let back = div()
             .id("composer-app-back")
@@ -616,6 +628,7 @@ impl Composer {
             .cursor_pointer()
             .hover(|button| button.bg(theme::popup_hover()))
             .child(symbol("arrow_back", 18., theme::text_soft()))
+            .ring_inside()
             .on_press(cx.listener(|this, _, window, cx| this.leave_app(window, cx)));
         let header = h_flex()
             .px(px(8.))
@@ -677,7 +690,6 @@ impl Composer {
             .when(!actions.is_empty(), |menu| {
                 menu.child(v_flex().px(MENU_LIST_PADDING).children(actions))
             })
-            .into_any_element()
     }
 
     fn search_tab(
@@ -706,6 +718,7 @@ impl Composer {
                     .hover(|tab| tab.bg(theme::popup_hover()))
             })
             .child(search.title.clone())
+            .ring_inside()
             .on_press(cx.listener(move |this, _, window, cx| {
                 this.show_app_search(shown.clone(), window, cx);
             }))
@@ -750,7 +763,14 @@ impl Composer {
                         row("composer-app-more", tr("composer.apps.more"))
                             .h(MENU_ITEM_HEIGHT)
                             .child(label(tr("composer.apps.more")))
-                            .on_press(cx.listener(move |this, _, _, cx| {
+                            .on_press(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                                // This row goes with the last results.
+                                if event.is_keyboard()
+                                    && let Some(picker) = &this.app_picker
+                                {
+                                    let input = picker.input.clone();
+                                    input.update(cx, |input, cx| input.focus(window, cx));
+                                }
                                 this.search_app(skip, Duration::ZERO, cx);
                             }))
                             .into_any_element(),
@@ -759,7 +779,7 @@ impl Composer {
                 body
             }
         };
-        Some(list("composer-app-results", body))
+        Some(list("composer-app-results", body, &self.menu_scroll))
     }
 
     fn render_sign_in(
@@ -797,6 +817,7 @@ impl Composer {
                     .text_size(theme::text_label())
                     .text_color(theme::accent_text())
                     .child(title)
+                    .ring_inside()
                     .on_press(move |_, _, cx| app_base::open_link::open_url(cx, &url)),
             )
             .into_any_element()
@@ -887,13 +908,14 @@ fn field(input: &Entity<InputState>) -> Div {
         )
 }
 
-fn list(id: &'static str, body: Vec<AnyElement>) -> AnyElement {
+fn list(id: &'static str, body: Vec<AnyElement>, scroll: &StopScroll) -> AnyElement {
     v_flex()
         .id(id)
         .max_h(px(LIST_MAX_HEIGHT))
         .px(MENU_LIST_PADDING)
         .overflow_y_scrollbar()
-        .children(body)
+        .track_scroll(&scroll.handle)
+        .child(scroll.content(v_flex().children(body)))
         .into_any_element()
 }
 
@@ -910,6 +932,7 @@ fn row(id: impl Into<ElementId>, spoken: String) -> Stateful<Div> {
         .rounded(px(6.))
         .cursor_pointer()
         .hover(|row| row.bg(theme::popup_hover()))
+        .ring_inside()
 }
 
 fn label(text: String) -> Div {
