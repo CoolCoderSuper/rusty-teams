@@ -263,7 +263,10 @@ async fn run(browser: Browser, config: WatchdogConfig, sender: mpsc::Sender<Brow
             probe_failures = 0;
             restart_failed = false;
             hung_backoff.reset();
-            tokio::time::sleep(config.poll_interval).await;
+            tokio::select! {
+                _ = sender.closed() => return,
+                _ = browser.wait_wanted() => {}
+            }
             continue;
         }
         // On a busy computer the browser may still be starting: another start would end it.

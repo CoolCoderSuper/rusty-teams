@@ -352,7 +352,7 @@ impl LoadedAccounts {
             center.update(cx, |center, cx| center.follow_call(&target, cx));
         }
         if let Some(windows) = crate::views::shell::call_windows(cx) {
-            windows.update(cx, |windows, _| windows.follow(&target));
+            windows.update(cx, |windows, cx| windows.follow(&target, cx));
         }
         // Deferred: it reads the loaded accounts, which are being updated here.
         #[cfg(target_os = "macos")]

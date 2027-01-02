@@ -206,6 +206,27 @@ async fn login_window_restarts_visible_and_headless_goes_back() {
 }
 
 #[tokio::test]
+async fn wait_visible_managed_wakes_when_login_window_opens() {
+    let harness = harness().await;
+    harness.browser.ensure_running().await.unwrap();
+    assert!(!harness.browser.is_visible_managed());
+
+    let browser = harness.browser.clone();
+    let waiter = tokio::spawn(async move {
+        browser.wait_visible_managed().await;
+    });
+    tokio::task::yield_now().await;
+    assert!(!waiter.is_finished());
+
+    harness.browser.login_window().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), waiter)
+        .await
+        .expect("wait_visible_managed should wake when login_window writes visible mode")
+        .unwrap();
+    assert!(harness.browser.is_visible_managed());
+}
+
+#[tokio::test]
 async fn sign_in_brings_the_open_window_forward_without_a_restart() {
     let harness = harness().await;
     assert_eq!(harness.browser.show_login_window().await, None);
@@ -320,6 +341,15 @@ async fn watchdog_leaves_a_sleeping_browser_down_until_it_is_woken() {
     harness.browser.wake_from_sleep(false).await.unwrap();
     let launches = harness.launcher.requests.lock().unwrap().clone();
     assert_eq!(launches.last().unwrap().start_urls, [TEAMS]);
+    // Watchdog woke out of `wait_wanted()` and observes the browser running again.
+    assert_eq!(
+        next_event(&mut watchdog.events).await,
+        BrowserEvent::Started
+    );
+    // Dropping `events` while asleep ends the watchdog promptly via `sender.closed()`.
+    harness.browser.fall_asleep().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    drop(watchdog);
 }
 
 #[tokio::test]

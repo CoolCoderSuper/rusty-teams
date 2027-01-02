@@ -454,6 +454,17 @@ impl BrowserHost {
         let mut shown_host = None;
         let mut noted_sign_in = None;
         loop {
+            if !browser.is_busy() && !browser.is_visible_managed() {
+                tracker.reset();
+                follow.reset();
+                self.publish_sign_in_host(&mut shown_host, None);
+                if self.login_launch() != LoginLaunch::Opening {
+                    self.set_guest_sign_in_tenant(None);
+                    self.set_guest_sign_in_since(None);
+                }
+                browser.wait_visible_managed().await;
+                continue;
+            }
             tokio::time::sleep(HIDE_POLL).await;
             if self.0.personal_follow_retry.swap(false, Ordering::SeqCst) {
                 follow.rejected();
@@ -464,11 +475,6 @@ impl BrowserHost {
                 continue;
             }
             if !browser.is_visible_managed() {
-                tracker.reset();
-                follow.reset();
-                self.publish_sign_in_host(&mut shown_host, None);
-                self.set_guest_sign_in_tenant(None);
-                self.set_guest_sign_in_since(None);
                 continue;
             }
             let status = browser.status().await.ok();

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 use crate::bidi::Bidi;
 use crate::config::{Config, Engine};
@@ -100,6 +100,8 @@ struct Inner {
     timeouts: Timeouts,
     operation: Mutex<()>,
     wanted: AtomicBool,
+    /// Wakes idle watchers (watchdog, login-window hider) when `wanted` or `mode_file` changes.
+    state_changed: Notify,
     /// The idle work browser was stopped on purpose and must not come back until a call needs it.
     asleep: AtomicBool,
     /// Teams of this profile runs behind the MCAS proxy, loaded from the marker next to the
@@ -286,6 +288,7 @@ impl Browser {
                 timeouts,
                 operation: Mutex::new(()),
                 wanted: AtomicBool::new(false),
+                state_changed: Notify::new(),
                 asleep: AtomicBool::new(false),
                 mcas,
                 other_wait: std::sync::Mutex::new(None),
@@ -567,7 +570,7 @@ impl Browser {
 
     pub async fn ensure_running(&self) -> Result<(), BrowserError> {
         let _guard = self.inner.operation.lock().await;
-        self.inner.wanted.store(true, Ordering::SeqCst);
+        self.set_wanted(true);
         let waking = self.inner.asleep.load(Ordering::SeqCst);
         if self.is_running().await {
             if self.port_taken().await {
@@ -1074,7 +1077,7 @@ impl Browser {
         self.inner
             .sign_in_since_ms
             .store(since_ms, Ordering::SeqCst);
-        self.inner.wanted.store(true, Ordering::SeqCst);
+        self.set_wanted(true);
         self.inner.asleep.store(false, Ordering::SeqCst);
         self.stop_locked(false).await?;
         self.launch_with_urls_locked(false, urls).await
@@ -1160,7 +1163,7 @@ impl Browser {
         {
             return Ok(());
         }
-        self.inner.wanted.store(true, Ordering::SeqCst);
+        self.set_wanted(true);
         self.inner.asleep.store(false, Ordering::SeqCst);
         self.stop_locked(false).await?;
         self.launch_with_urls_locked(true, urls).await
@@ -1199,7 +1202,7 @@ impl Browser {
 
     pub async fn stop(&self) -> Result<(), BrowserError> {
         let _guard = self.inner.operation.lock().await;
-        self.inner.wanted.store(false, Ordering::SeqCst);
+        self.set_wanted(false);
         self.stop_locked(false).await
     }
 
@@ -1229,10 +1232,10 @@ impl Browser {
             return Ok(());
         }
         self.inner.asleep.store(true, Ordering::SeqCst);
-        self.inner.wanted.store(false, Ordering::SeqCst);
+        self.set_wanted(false);
         if let Err(error) = self.stop_locked(false).await {
             self.inner.asleep.store(false, Ordering::SeqCst);
-            self.inner.wanted.store(true, Ordering::SeqCst);
+            self.set_wanted(true);
             return Err(error);
         }
         log::info!("managed browser asleep");
@@ -1273,7 +1276,7 @@ impl Browser {
         if !self.inner.asleep.load(Ordering::SeqCst) && self.is_running().await {
             return Ok(());
         }
-        self.inner.wanted.store(true, Ordering::SeqCst);
+        self.set_wanted(true);
         let mcas = self.behind_mcas();
         let urls = if parked && !mcas {
             park_urls(self.inner.apps, mcas)
@@ -1302,7 +1305,7 @@ impl Browser {
     /// `Ok` only when nothing listens on the port any more.
     pub async fn stop_or_kill(&self) -> Result<(), BrowserError> {
         let _guard = self.inner.operation.lock().await;
-        self.inner.wanted.store(false, Ordering::SeqCst);
+        self.set_wanted(false);
         self.inner.asleep.store(false, Ordering::SeqCst);
         self.stop_locked(true).await
     }
@@ -1313,6 +1316,33 @@ impl Browser {
 
     pub(crate) fn set_wanted(&self, wanted: bool) {
         self.inner.wanted.store(wanted, Ordering::SeqCst);
+        self.inner.state_changed.notify_waiters();
+    }
+
+    /// Waits without polling until the app wants this browser running again.
+    pub(crate) async fn wait_wanted(&self) {
+        loop {
+            let notified = self.inner.state_changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.is_wanted() {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    /// Waits without polling until this browser enters visible managed mode.
+    pub async fn wait_visible_managed(&self) {
+        loop {
+            let notified = self.inner.state_changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.is_visible_managed() {
+                return;
+            }
+            notified.await;
+        }
     }
 
     pub fn is_busy(&self) -> bool {
@@ -1506,6 +1536,7 @@ impl Browser {
             std::fs::create_dir_all(parent)?;
         }
         std::fs::write(&config.mode_file, mode.file_content())?;
+        self.inner.state_changed.notify_waiters();
         self.wait_until_running().await?;
         if let Some(bidi) = &self.inner.bidi
             && request

@@ -25,7 +25,6 @@ use crate::views::call_window::{
 use crate::views::share_bar::{ShareBarView, ShareBorderView};
 
 const TICK: Duration = Duration::from_millis(100);
-const IDLE_TICK: Duration = Duration::from_millis(250);
 const SLOW_TICK_EVERY: u32 = 5;
 const BORDER_SIDES: usize = 4;
 const BAR_FOCUS_WAIT: Duration = Duration::from_secs(1);
@@ -179,6 +178,8 @@ pub struct CallWindows {
     mini_hidden_call: Option<u64>,
     minimized_for_share: bool,
     ticks: u32,
+    _app_observer: Subscription,
+    ticker: Option<Task<()>>,
 }
 
 /// The main display, or on Wayland, which names none, the top-left one: without a work
@@ -253,7 +254,8 @@ impl CallWindows {
         };
         let mini_saved = saved_position(MINI_POSITION_KEY, cx);
         let gallery_saved = saved_position(GALLERY_POSITION_KEY, cx);
-        let windows = CallWindows {
+        let app_observer = cx.observe(&app, |this, _, cx| this.ensure_ticker(cx));
+        let mut windows = CallWindows {
             app,
             main_native: platform::call_window_handle(window),
             stage: None,
@@ -285,19 +287,32 @@ impl CallWindows {
             mini_hidden_call: None,
             minimized_for_share: false,
             ticks: 0,
+            _app_observer: app_observer,
+            ticker: None,
         };
-        cx.spawn(async move |this, cx| {
-            let mut pause = TICK;
+        windows.ensure_ticker(cx);
+        windows
+    }
+
+    fn ensure_ticker(&mut self, cx: &mut Context<Self>) {
+        if self.ticker.is_some() || self.idle(cx) {
+            return;
+        }
+        self.ticker = Some(cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(pause).await;
-                match this.update(cx, |windows, cx| windows.tick(cx)) {
-                    Ok(next_pause) => pause = next_pause,
-                    Err(_) => break,
+                cx.background_executor().timer(TICK).await;
+                let goes_on = this.update(cx, |windows, cx| {
+                    let goes_on = windows.tick(cx);
+                    if !goes_on {
+                        windows.ticker = None;
+                    }
+                    goes_on
+                });
+                if !goes_on.unwrap_or(false) {
+                    break;
                 }
             }
-        })
-        .detach();
-        windows
+        }));
     }
 
     pub fn app(&self) -> &Entity<AppState> {
@@ -305,11 +320,13 @@ impl CallWindows {
     }
 
     /// The call windows show the call of the org that holds it.
-    pub fn follow(&mut self, app: &Entity<AppState>) {
+    pub fn follow(&mut self, app: &Entity<AppState>, cx: &mut Context<Self>) {
         if self.app.entity_id() != app.entity_id() {
             self.mini_hidden_call = None;
+            self.app = app.clone();
+            self._app_observer = cx.observe(app, |this, _, cx| this.ensure_ticker(cx));
         }
-        self.app = app.clone();
+        self.ensure_ticker(cx);
     }
 
     pub fn pinned(&self) -> bool {
@@ -461,6 +478,7 @@ impl CallWindows {
         }
         self.raise_stage(cx);
         self.app.update(cx, |state, cx| state.show_call(true, cx));
+        self.ensure_ticker(cx);
     }
 
     fn take_raise_request(&self, cx: &mut Context<Self>) -> bool {
@@ -687,13 +705,15 @@ impl CallWindows {
             && !self.stage_opening
             && !self.stage_closed_by_user
             && self.share.is_none()
+            && self.pop_out.is_none()
+            && !self.pop_out_opening
             && self.windows.is_empty()
             && self.opening.is_empty()
     }
 
-    fn tick(&mut self, cx: &mut Context<Self>) -> Duration {
+    fn tick(&mut self, cx: &mut Context<Self>) -> bool {
         if self.idle(cx) {
-            return IDLE_TICK;
+            return false;
         }
         self.ticks = self.ticks.wrapping_add(1);
         let slow = self.ticks % SLOW_TICK_EVERY == 0;
@@ -709,7 +729,7 @@ impl CallWindows {
             self.track_position(Role::Mini, cx);
             self.track_position(Role::Gallery, cx);
         }
-        TICK
+        !self.idle(cx)
     }
 
     fn refresh_stage_window(&mut self) {
@@ -1540,5 +1560,81 @@ mod tests {
     #[test]
     fn top_left_without_displays_is_none() {
         assert_eq!(top_left(std::iter::empty()), None);
+    }
+
+    #[gpui_kit::test]
+    fn call_windows_ticker_runs_only_while_active(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let new_app = |cx: &mut App| {
+            cx.new(|_| {
+                AppState::new(
+                    std::sync::Arc::new(store::Store::open_in_memory().unwrap()),
+                    crate::app_state::Mode {
+                        demo: true,
+                        ..Default::default()
+                    },
+                )
+            })
+        };
+        let app = cx.update(&new_app);
+        let other = cx.update(&new_app);
+        use gpui_kit::{Context, IntoElement, Render, Window, div};
+        struct EmptyView;
+        impl Render for EmptyView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+        let mut windows = None;
+        let _ = cx.add_window_view(|window, cx| {
+            windows = Some(cx.new(|cx| CallWindows::new(app.clone(), window, cx)));
+            EmptyView
+        });
+        let windows = windows.unwrap();
+
+        // Starts idle with no background ticker.
+        cx.read(|cx| {
+            let w = windows.read(cx);
+            assert!(w.idle(cx));
+            assert!(w.ticker.is_none());
+        });
+
+        // A pending pop-out share window keeps CallWindows non-idle.
+        windows.update(cx, |w, cx| {
+            w.pop_out_opening = true;
+            assert!(!w.idle(cx));
+            w.pop_out_opening = false;
+            assert!(w.idle(cx));
+        });
+
+        // Entering prejoin notifies AppState, waking the ticker automatically.
+        let prejoin_id = app.update(cx, |state, cx| {
+            state.demo_live_meetings();
+            state.join_meeting_call("demo-chat-meeting-standup", cx);
+            state.prejoin.as_ref().unwrap().id
+        });
+        cx.read(|cx| {
+            assert!(windows.read(cx).ticker.is_some());
+        });
+
+        // Cancelling prejoin returns CallWindows to idle and drops the ticker on the next tick.
+        app.update(cx, |state, cx| {
+            assert!(state.cancel_prejoin(prejoin_id, cx));
+        });
+        windows.update(cx, |w, cx| {
+            assert!(!w.tick(cx));
+            w.ticker = None;
+            assert!(w.idle(cx));
+        });
+
+        // Switching to another org with an active prejoin restarts the ticker via `follow`.
+        other.update(cx, |state, cx| {
+            state.demo_live_meetings();
+            state.join_meeting_call("demo-chat-meeting-standup", cx);
+        });
+        windows.update(cx, |w, cx| w.follow(&other, cx));
+        cx.read(|cx| {
+            assert!(windows.read(cx).ticker.is_some());
+        });
     }
 }
