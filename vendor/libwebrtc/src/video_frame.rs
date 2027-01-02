@@ -590,6 +590,49 @@ pub mod native {
         YUV420M = 1,
     }
 
+    /// An owned Linux DMA-BUF backing object (duplicated via `F_DUPFD_CLOEXEC`).
+    #[cfg(target_os = "linux")]
+    #[derive(Debug)]
+    pub struct LinuxDmaBufObject {
+        pub fd: std::os::fd::OwnedFd,
+        pub size: u32,
+    }
+
+    /// Plane layout within a [`LinuxDmaBufExport`].
+    #[cfg(target_os = "linux")]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct LinuxDmaBufPlaneInfo {
+        pub object_index: u32,
+        pub offset: u32,
+        pub stride: u32,
+    }
+
+    /// Exported multi-plane Linux DMA-BUF descriptor from a `LinuxDmaBufVideoFrameBuffer`.
+    #[cfg(target_os = "linux")]
+    #[derive(Debug)]
+    pub struct LinuxDmaBufExport {
+        pub surface_width: u32,
+        pub surface_height: u32,
+        pub width: u32,
+        pub height: u32,
+        pub drm_fourcc: u32,
+        pub drm_modifier: u64,
+        pub objects: Vec<LinuxDmaBufObject>,
+        pub planes: Vec<LinuxDmaBufPlaneInfo>,
+    }
+
+    /// Enables or disables zero-copy DMA-BUF export from VA-API hardware decoders.
+    #[cfg(target_os = "linux")]
+    pub fn set_vaapi_dmabuf_decode_enabled(enabled: bool) {
+        webrtc_sys::linux_dmabuf::ffi::set_vaapi_dmabuf_decode_enabled(enabled);
+    }
+
+    /// Returns whether VA-API hardware decoders are currently exporting DMA-BUF frames.
+    #[cfg(target_os = "linux")]
+    pub fn is_vaapi_dmabuf_decode_enabled() -> bool {
+        webrtc_sys::linux_dmabuf::ffi::is_vaapi_dmabuf_decode_enabled()
+    }
+
     impl NativeBuffer {
         /// Creates a `NativeBuffer` from a `CVPixelBufferRef` pointer.
         ///
@@ -648,6 +691,13 @@ pub mod native {
         /// conversion is unsupported or fails.
         pub fn try_to_i420(&self) -> Option<I420Buffer> {
             self.handle.try_to_i420()
+        }
+
+        /// Exports duplicated DMA-BUF fds and layout metadata if this native buffer
+        /// is a Linux multi-plane DMA-BUF buffer.
+        #[cfg(target_os = "linux")]
+        pub fn export_linux_dmabuf(&self) -> Option<LinuxDmaBufExport> {
+            self.handle.export_linux_dmabuf()
         }
     }
 

@@ -200,6 +200,55 @@ impl NativeBuffer {
         (fd >= 0).then_some(fd)
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn export_linux_dmabuf(&self) -> Option<vf::native::LinuxDmaBufExport> {
+        use std::os::fd::FromRawFd;
+
+        let raw = webrtc_sys::linux_dmabuf::ffi::export_linux_dmabuf(&self.sys_handle);
+        if !raw.valid {
+            return None;
+        }
+        // Immediately take ownership of every duplicated fd so early returns cannot leak.
+        let owned_fds: Vec<std::os::fd::OwnedFd> = raw
+            .object_fds
+            .into_iter()
+            .filter_map(|fd| (fd >= 0).then(|| unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) }))
+            .collect();
+        if owned_fds.len() != raw.object_sizes.len() || owned_fds.is_empty() {
+            return None;
+        }
+        let objects = owned_fds
+            .into_iter()
+            .zip(raw.object_sizes)
+            .map(|(fd, size)| vf::native::LinuxDmaBufObject { fd, size })
+            .collect();
+        let plane_count = raw
+            .plane_object_indices
+            .len()
+            .min(raw.plane_offsets.len())
+            .min(raw.plane_strides.len());
+        if plane_count == 0 {
+            return None;
+        }
+        let planes = (0..plane_count)
+            .map(|i| vf::native::LinuxDmaBufPlaneInfo {
+                object_index: raw.plane_object_indices[i],
+                offset: raw.plane_offsets[i],
+                stride: raw.plane_strides[i],
+            })
+            .collect();
+        Some(vf::native::LinuxDmaBufExport {
+            surface_width: raw.surface_width,
+            surface_height: raw.surface_height,
+            width: raw.width,
+            height: raw.height,
+            drm_fourcc: raw.drm_fourcc,
+            drm_modifier: raw.drm_modifier,
+            objects,
+            planes,
+        })
+    }
+
     pub fn sys_handle(&self) -> &vfb_sys::ffi::VideoFrameBuffer {
         &self.sys_handle
     }

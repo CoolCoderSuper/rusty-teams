@@ -26,6 +26,11 @@
 #include "livekit/video_encoder_factory.h"
 #include "webrtc-sys/src/linux_dmabuf.rs.h"
 
+#if defined(__linux__)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 #if defined(__linux__) && defined(USE_VAAPI_VIDEO_CODEC)
 #include "api/environment/environment_factory.h"
 #include "api/video/video_frame.h"
@@ -34,6 +39,9 @@
 #include "modules/video_coding/include/video_error_codes.h"
 #include "vaapi/vaapi_dmabuf_vpp.h"
 #include "vaapi/vaapi_encoder_factory.h"
+#if defined(__x86_64__)
+#include "vaapi/vaapi_video_decoder_impl.h"
+#endif
 #endif
 
 namespace livekit_ffi {
@@ -51,6 +59,89 @@ bool is_vaapi_dmabuf_encoder_active() {
 
 bool is_pipewire_runtime_available() {
   return IsPipeWireRuntimeAvailable();
+}
+
+void set_vaapi_dmabuf_decode_enabled(bool enabled) {
+#if defined(__linux__) && defined(USE_VAAPI_VIDEO_CODEC) && defined(__x86_64__)
+  webrtc::SetVaapiDmaBufDecodeEnabled(enabled);
+#else
+  (void)enabled;
+#endif
+}
+
+bool is_vaapi_dmabuf_decode_enabled() {
+#if defined(__linux__) && defined(USE_VAAPI_VIDEO_CODEC) && defined(__x86_64__)
+  return webrtc::IsVaapiDmaBufDecodeEnabled();
+#else
+  return false;
+#endif
+}
+
+LinuxDmaBufExport export_linux_dmabuf(const VideoFrameBuffer& buffer) {
+  LinuxDmaBufExport out{};
+  out.valid = false;
+#if defined(__linux__)
+  auto inner = buffer.get();
+  const auto* dmabuf =
+      livekit::LinuxDmaBufVideoFrameBuffer::FromNative(inner.get());
+  if (!dmabuf || dmabuf->num_objects() == 0 || dmabuf->num_planes() == 0 ||
+      dmabuf->source_width() <= 0 || dmabuf->source_height() <= 0 ||
+      dmabuf->width() <= 0 || dmabuf->height() <= 0 ||
+      dmabuf->crop_x() != 0 || dmabuf->crop_y() != 0 ||
+      dmabuf->crop_width() != dmabuf->width() ||
+      dmabuf->crop_height() != dmabuf->height() ||
+      dmabuf->source_width() < dmabuf->width() ||
+      dmabuf->source_height() < dmabuf->height()) {
+    return out;
+  }
+
+  rust::Vec<int32_t> fds;
+  rust::Vec<uint32_t> sizes;
+  for (uint32_t i = 0; i < dmabuf->num_objects(); ++i) {
+    const auto& obj = dmabuf->object(i);
+    if (obj.fd < 0 || obj.size == 0) {
+      for (int32_t dup_fd : fds) {
+        close(dup_fd);
+      }
+      return out;
+    }
+    const int dup_fd = fcntl(obj.fd, F_DUPFD_CLOEXEC, 0);
+    if (dup_fd < 0) {
+      for (int32_t prev_fd : fds) {
+        close(prev_fd);
+      }
+      return out;
+    }
+    fds.push_back(dup_fd);
+    sizes.push_back(obj.size);
+  }
+
+  rust::Vec<uint32_t> plane_obj_indices;
+  rust::Vec<uint32_t> plane_offsets;
+  rust::Vec<uint32_t> plane_strides;
+  for (uint32_t p = 0; p < dmabuf->num_planes(); ++p) {
+    const auto& plane = dmabuf->plane(p);
+    plane_obj_indices.push_back(plane.object_index);
+    plane_offsets.push_back(plane.offset);
+    plane_strides.push_back(plane.stride);
+  }
+
+  out.valid = true;
+  out.surface_width = static_cast<uint32_t>(dmabuf->source_width());
+  out.surface_height = static_cast<uint32_t>(dmabuf->source_height());
+  out.width = static_cast<uint32_t>(dmabuf->width());
+  out.height = static_cast<uint32_t>(dmabuf->height());
+  out.drm_fourcc = dmabuf->drm_fourcc();
+  out.drm_modifier = dmabuf->drm_modifier();
+  out.object_fds = std::move(fds);
+  out.object_sizes = std::move(sizes);
+  out.plane_object_indices = std::move(plane_obj_indices);
+  out.plane_offsets = std::move(plane_offsets);
+  out.plane_strides = std::move(plane_strides);
+#else
+  (void)buffer;
+#endif
+  return out;
 }
 
 rust::Vec<uint64_t> probe_vaapi_dmabuf_modifiers(uint32_t drm_fourcc) {

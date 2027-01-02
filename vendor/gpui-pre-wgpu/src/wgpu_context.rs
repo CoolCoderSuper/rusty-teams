@@ -29,6 +29,8 @@ pub struct WgpuContext {
 #[derive(Default)]
 pub struct DeviceErrorState {
     lost: AtomicBool,
+    #[cfg(target_os = "linux")]
+    dmabuf_disabled: AtomicBool,
     last_error: Mutex<(u64, Option<String>)>,
 }
 
@@ -54,6 +56,25 @@ impl DeviceErrorState {
     /// Returns true if the GPU device was lost (e.g., due to driver crash, suspend/resume).
     pub fn device_lost(&self) -> bool {
         self.lost.load(Ordering::Relaxed)
+    }
+
+    /// Returns true if Linux DMA-BUF import has been disabled for this device after repeated
+    /// runtime failures (shared across all windows/atlases using this device until recovery).
+    #[cfg(target_os = "linux")]
+    pub fn is_dmabuf_disabled(&self) -> bool {
+        self.dmabuf_disabled.load(Ordering::Relaxed)
+    }
+
+    /// Marks Linux DMA-BUF import disabled for this device so newly opened windows do not
+    /// re-enable DMA-BUF decode on the same failing driver/device.
+    #[cfg(target_os = "linux")]
+    pub fn disable_dmabuf(&self) {
+        self.dmabuf_disabled.store(true, Ordering::Relaxed);
+    }
+
+    #[cfg(all(target_os = "linux", any(test, feature = "test-support")))]
+    pub fn reset_dmabuf_disabled_for_test(&self) {
+        self.dmabuf_disabled.store(false, Ordering::Relaxed);
     }
 
     fn record(&self, error: String) {
@@ -180,7 +201,7 @@ impl WgpuContext {
         not(target_family = "wasm"),
         any(test, feature = "bench-support", feature = "test-support")
     ))]
-    pub(crate) fn new_headless() -> anyhow::Result<(Self, wgpu::TextureFormat)> {
+    pub fn new_headless() -> anyhow::Result<(Self, wgpu::TextureFormat)> {
         // Creating a device takes tens of milliseconds, and benchmarks create a headless
         // renderer for every window they open, so the process shares one device until it
         // is lost. A static rather than a thread-local: the cached device is never dropped,
@@ -452,6 +473,20 @@ impl WgpuContext {
         let required_limits = wgpu::Limits::downlevel_defaults()
             .using_resolution(adapter.limits())
             .using_alignment(adapter.limits());
+
+        #[cfg(target_os = "linux")]
+        if let Some((device, queue)) = crate::dmabuf_upload::try_open_dmabuf_vulkan_device(
+            adapter,
+            required_features,
+            &required_limits,
+        ) {
+            return Ok((
+                device,
+                queue,
+                dual_source_blending,
+                color_atlas_texture_format,
+            ));
+        }
 
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {

@@ -5045,13 +5045,26 @@ impl Window {
             frame_index,
         };
 
-        let yuv_tile = match data.yuv_image(frame_index) {
-            Some(yuv) => self
+        #[cfg(target_os = "linux")]
+        let gpu_tile = match data.dmabuf_image(frame_index) {
+            Some(dmabuf) => self
                 .sprite_atlas
-                .get_or_insert_yuv(params.clone().into(), yuv)?,
+                .get_or_insert_dmabuf(params.clone().into(), dmabuf)?,
             None => None,
         };
-        let tile = match yuv_tile {
+        #[cfg(not(target_os = "linux"))]
+        let gpu_tile: Option<AtlasTile> = None;
+
+        let gpu_tile = match gpu_tile {
+            Some(tile) => Some(tile),
+            None => match data.yuv_image(frame_index) {
+                Some(yuv) => self
+                    .sprite_atlas
+                    .get_or_insert_yuv(params.clone().into(), yuv)?,
+                None => None,
+            },
+        };
+        let tile = match gpu_tile {
             Some(tile) => tile,
             None => self
                 .sprite_atlas

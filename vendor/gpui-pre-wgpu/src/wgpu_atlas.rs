@@ -1,5 +1,7 @@
 use anyhow::{Context as _, Result};
 use etagere::{BucketedAtlasAllocator, size2};
+#[cfg(target_os = "linux")]
+use gpui::DmaBufImage;
 use gpui::{
     AtlasBackend, AtlasKey, AtlasState, AtlasTextureId, AtlasTextureKind, AtlasTextureList,
     AtlasTile, Bounds, DevicePixels, PlatformAtlas, Point, Size, YuvImage,
@@ -8,6 +10,8 @@ use parking_lot::Mutex;
 use std::{borrow::Cow, ops, sync::Arc};
 
 use crate::WgpuContext;
+#[cfg(target_os = "linux")]
+use crate::dmabuf_upload::{DmaBufImporter, ImportedDmaBuf};
 use crate::yuv_upload::{YuvConverter, gpu_video_enabled_by_env};
 
 fn device_size_to_etagere(size: Size<DevicePixels>) -> etagere::Size {
@@ -35,6 +39,13 @@ struct PendingYuvUpload {
     yuv: YuvImage,
 }
 
+#[cfg(target_os = "linux")]
+struct PendingDmaBufUpload {
+    id: AtlasTextureId,
+    bounds: Bounds<DevicePixels>,
+    imported: ImportedDmaBuf,
+}
+
 struct WgpuAtlasTextures {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
@@ -43,6 +54,14 @@ struct WgpuAtlasTextures {
     storage: WgpuAtlasStorage,
     pending_uploads: Vec<PendingUpload>,
     pending_yuv_uploads: Vec<PendingYuvUpload>,
+    #[cfg(target_os = "linux")]
+    pending_dmabuf_uploads: Vec<PendingDmaBufUpload>,
+    #[cfg(target_os = "linux")]
+    dmabuf_importer: Option<DmaBufImporter>,
+    #[cfg(target_os = "linux")]
+    dmabuf_consecutive_failures: u8,
+    #[cfg(target_os = "linux")]
+    device_errors: Option<Arc<crate::DeviceErrorState>>,
     yuv_converter: Option<YuvConverter>,
     yuv_enabled: bool,
     next_texture_generation: u64,
@@ -60,7 +79,14 @@ impl WgpuAtlas {
         queue: Arc<wgpu::Queue>,
         color_texture_format: wgpu::TextureFormat,
     ) -> Self {
-        Self::new_with_yuv(device, queue, color_texture_format, true)
+        Self::new_with_yuv(
+            device,
+            queue,
+            color_texture_format,
+            true,
+            #[cfg(target_os = "linux")]
+            None,
+        )
     }
 
     fn new_with_yuv(
@@ -68,6 +94,7 @@ impl WgpuAtlas {
         queue: Arc<wgpu::Queue>,
         color_texture_format: wgpu::TextureFormat,
         adapter_supports_yuv: bool,
+        #[cfg(target_os = "linux")] device_errors: Option<Arc<crate::DeviceErrorState>>,
     ) -> Self {
         let max_texture_size = device.limits().max_texture_dimension_2d;
         let yuv_enabled = adapter_supports_yuv
@@ -76,6 +103,16 @@ impl WgpuAtlas {
                 color_texture_format,
                 wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
             );
+        #[cfg(target_os = "linux")]
+        let dmabuf_disabled = device_errors
+            .as_ref()
+            .is_some_and(|e| e.is_dmabuf_disabled());
+        #[cfg(target_os = "linux")]
+        let dmabuf_importer = if yuv_enabled && !dmabuf_disabled {
+            DmaBufImporter::new(&device)
+        } else {
+            None
+        };
         WgpuAtlas(Mutex::new(AtlasState::new(WgpuAtlasTextures {
             device,
             queue,
@@ -84,6 +121,14 @@ impl WgpuAtlas {
             storage: WgpuAtlasStorage::default(),
             pending_uploads: Vec::new(),
             pending_yuv_uploads: Vec::new(),
+            #[cfg(target_os = "linux")]
+            pending_dmabuf_uploads: Vec::new(),
+            #[cfg(target_os = "linux")]
+            dmabuf_importer,
+            #[cfg(target_os = "linux")]
+            dmabuf_consecutive_failures: 0,
+            #[cfg(target_os = "linux")]
+            device_errors,
             yuv_converter: None,
             yuv_enabled,
             next_texture_generation: 0,
@@ -96,15 +141,37 @@ impl WgpuAtlas {
             context.queue.clone(),
             context.color_texture_format(),
             context.supports_yuv_render_target(),
+            #[cfg(target_os = "linux")]
+            Some(context.errors().clone()),
         );
         atlas.announce_yuv(context);
         atlas
     }
 
+    /// Returns whether Vulkan DMA-BUF zero-copy import is active on this atlas.
+    #[cfg(target_os = "linux")]
+    pub fn dmabuf_enabled(&self) -> bool {
+        let lock = self.0.lock();
+        let device_disabled = lock
+            .backend
+            .device_errors
+            .as_ref()
+            .is_some_and(|e| e.is_dmabuf_disabled());
+        lock.backend.yuv_enabled && !device_disabled && lock.backend.dmabuf_importer.is_some()
+    }
+
     /// A software renderer can convert too, but slower than the caller does it.
     fn announce_yuv(&self, context: &WgpuContext) {
-        let enabled = self.0.lock().backend.yuv_enabled;
-        gpui::set_yuv_on_gpu(enabled && !context.is_software());
+        let lock = self.0.lock();
+        let enabled = lock.backend.yuv_enabled && !context.is_software();
+        #[cfg(target_os = "linux")]
+        let dmabuf_enabled =
+            enabled && !context.errors().is_dmabuf_disabled() && lock.backend.dmabuf_importer.is_some();
+        #[cfg(not(target_os = "linux"))]
+        let dmabuf_enabled = false;
+        drop(lock);
+        gpui::set_yuv_on_gpu(enabled);
+        gpui::set_dmabuf_on_gpu(dmabuf_enabled);
     }
 
     pub fn before_frame(&self) {
@@ -132,6 +199,8 @@ impl WgpuAtlas {
             textures.storage = WgpuAtlasStorage::default();
             textures.pending_uploads.clear();
             textures.pending_yuv_uploads.clear();
+            #[cfg(target_os = "linux")]
+            textures.pending_dmabuf_uploads.clear();
         });
     }
 
@@ -146,6 +215,8 @@ impl WgpuAtlas {
             textures.storage = WgpuAtlasStorage::default();
             textures.pending_uploads.clear();
             textures.pending_yuv_uploads.clear();
+            #[cfg(target_os = "linux")]
+            textures.pending_dmabuf_uploads.clear();
             textures.yuv_converter = None;
             textures.yuv_enabled = context.supports_yuv_render_target()
                 && gpu_video_enabled_by_env()
@@ -153,6 +224,17 @@ impl WgpuAtlas {
                     textures.color_texture_format,
                     wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
                 );
+            #[cfg(target_os = "linux")]
+            {
+                textures.device_errors = Some(context.errors().clone());
+                textures.dmabuf_importer =
+                    if textures.yuv_enabled && !context.errors().is_dmabuf_disabled() {
+                        DmaBufImporter::new(&textures.device)
+                    } else {
+                        None
+                    };
+                textures.dmabuf_consecutive_failures = 0;
+            }
         });
         self.announce_yuv(context);
     }
@@ -244,6 +326,15 @@ impl PlatformAtlas for WgpuAtlas {
         self.0.lock().get_or_insert_yuv(key, yuv)
     }
 
+    #[cfg(target_os = "linux")]
+    fn get_or_insert_dmabuf(
+        &self,
+        key: AtlasKey,
+        dmabuf: &DmaBufImage,
+    ) -> Result<Option<AtlasTile>> {
+        self.0.lock().get_or_insert_dmabuf(key, dmabuf)
+    }
+
     fn remove(&self, key: &AtlasKey) {
         self.0.lock().remove(key);
     }
@@ -292,6 +383,79 @@ impl AtlasBackend for WgpuAtlasTextures {
         Ok(Some(tile))
     }
 
+    #[cfg(target_os = "linux")]
+    fn insert_dmabuf(
+        &mut self,
+        kind: AtlasTextureKind,
+        dmabuf: &DmaBufImage,
+    ) -> Result<Option<AtlasTile>> {
+        if !self.yuv_enabled
+            || kind != AtlasTextureKind::Polychrome
+            || !dmabuf.is_valid()
+            || self.dmabuf_importer.is_none()
+            || self
+                .device_errors
+                .as_ref()
+                .is_some_and(|e| e.is_dmabuf_disabled())
+        {
+            return Ok(None);
+        }
+        let p = &dmabuf.0;
+        if p.surface_width > self.max_texture_size
+            || p.surface_height > self.max_texture_size
+            || p.target_width > self.max_texture_size
+            || p.target_height > self.max_texture_size
+        {
+            return Ok(None);
+        }
+        let size = Size {
+            width: DevicePixels(p.target_width as i32),
+            height: DevicePixels(p.target_height as i32),
+        };
+        let Some(tile) = self.allocate(size, kind) else {
+            return Ok(None);
+        };
+        const MAX_CONSECUTIVE_DMABUF_FAILURES: u8 = 3;
+        let import_result = self
+            .dmabuf_importer
+            .as_ref()
+            .expect("checked above")
+            .import(&self.device, dmabuf);
+        let imported = match import_result {
+            Ok(imported) => {
+                self.dmabuf_consecutive_failures = 0;
+                imported
+            }
+            Err(error) => {
+                self.remove(tile);
+                self.dmabuf_consecutive_failures =
+                    self.dmabuf_consecutive_failures.saturating_add(1);
+                if self.dmabuf_consecutive_failures >= MAX_CONSECUTIVE_DMABUF_FAILURES {
+                    log::warn!(
+                        "DMA-BUF GPU import failed {} consecutive times; disabling DMA-BUF import and falling back to YUV upload: {error:#}",
+                        self.dmabuf_consecutive_failures
+                    );
+                    self.dmabuf_importer = None;
+                    if let Some(errors) = self.device_errors.as_ref() {
+                        errors.disable_dmabuf();
+                    }
+                    gpui::set_dmabuf_on_gpu(false);
+                } else {
+                    log::warn!(
+                        "DMA-BUF GPU import failed; falling back to CPU for frame: {error:#}"
+                    );
+                }
+                return Ok(None);
+            }
+        };
+        self.pending_dmabuf_uploads.push(PendingDmaBufUpload {
+            id: tile.texture_id,
+            bounds: tile.bounds,
+            imported,
+        });
+        Ok(Some(tile))
+    }
+
     fn remove(&mut self, tile: AtlasTile) {
         let id = tile.texture_id;
         let Some(texture_slot) = self.storage[id.kind].textures.get_mut(id.index as usize) else {
@@ -303,10 +467,16 @@ impl AtlasBackend for WgpuAtlasTextures {
             texture.decrement_ref_count();
             self.pending_yuv_uploads
                 .retain(|upload| upload.id != id || upload.bounds != tile.bounds);
+            #[cfg(target_os = "linux")]
+            self.pending_dmabuf_uploads
+                .retain(|upload| upload.id != id || upload.bounds != tile.bounds);
             if texture.is_unreferenced() {
                 self.pending_uploads
                     .retain(|upload| upload.id != texture.id);
                 self.pending_yuv_uploads
+                    .retain(|upload| upload.id != texture.id);
+                #[cfg(target_os = "linux")]
+                self.pending_dmabuf_uploads
                     .retain(|upload| upload.id != texture.id);
                 self.storage[id.kind]
                     .free_list
@@ -464,7 +634,12 @@ impl WgpuAtlasTextures {
             );
         }
 
-        if !self.pending_yuv_uploads.is_empty() {
+        #[cfg(target_os = "linux")]
+        let has_dmabuf_uploads = !self.pending_dmabuf_uploads.is_empty();
+        #[cfg(not(target_os = "linux"))]
+        let has_dmabuf_uploads = false;
+
+        if !self.pending_yuv_uploads.is_empty() || has_dmabuf_uploads {
             let converter = self
                 .yuv_converter
                 .get_or_insert_with(|| YuvConverter::new(&self.device, self.color_texture_format));
@@ -491,9 +666,35 @@ impl WgpuAtlasTextures {
                 slot_index += 1;
                 encoded_any = true;
             }
+            #[cfg(target_os = "linux")]
+            let dmabuf_batch: Vec<PendingDmaBufUpload> =
+                self.pending_dmabuf_uploads.drain(..).collect();
+            #[cfg(target_os = "linux")]
+            {
+                let mut dmabuf_slot = 0usize;
+                for upload in &dmabuf_batch {
+                    let Some(texture) = self.storage.get(upload.id) else {
+                        continue;
+                    };
+                    converter.encode_dmabuf_upload(
+                        &self.device,
+                        &self.queue,
+                        &mut encoder,
+                        dmabuf_slot,
+                        &texture.view,
+                        upload.bounds,
+                        &upload.imported,
+                    );
+                    dmabuf_slot += 1;
+                    encoded_any = true;
+                }
+            }
             if encoded_any {
                 self.queue.submit(std::iter::once(encoder.finish()));
             }
+            // Dropping `dmabuf_batch` here lets wgpu release each imported VkImage,
+            // VkDeviceMemory, and upstream VA-API AVFrame immediately once the submitted
+            // GPU conversion pass completes.
             converter.trim_excess_slots();
         }
     }

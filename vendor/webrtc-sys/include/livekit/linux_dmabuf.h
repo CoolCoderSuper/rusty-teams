@@ -26,6 +26,7 @@
 namespace livekit_ffi {
 
 struct LinuxDmaBufPlane;
+struct LinuxDmaBufExport;
 struct FormatModifierSet;
 struct VaapiEncoderNativeInfo;
 struct LinuxDmaBufCallbacks;
@@ -33,6 +34,9 @@ struct PipeWireStreamCallbacks;
 
 bool is_vaapi_dmabuf_encoder_active();
 bool is_pipewire_runtime_available();
+void set_vaapi_dmabuf_decode_enabled(bool enabled);
+bool is_vaapi_dmabuf_decode_enabled();
+LinuxDmaBufExport export_linux_dmabuf(const VideoFrameBuffer& buffer);
 rust::Vec<uint64_t> probe_vaapi_dmabuf_modifiers(uint32_t drm_fourcc);
 rust::Vec<uint64_t> filter_vaapi_dmabuf_modifiers(
     uint32_t drm_fourcc,

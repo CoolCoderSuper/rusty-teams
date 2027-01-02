@@ -578,6 +578,8 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        calling::video_frame::set_window_takes_yuv(yuv_on_gpu());
+        calling::video_frame::set_window_takes_dmabuf(dmabuf_on_gpu());
         let shell_window = window.window_handle();
         state.update(cx, |state, _| state.url_dialog_window = Some(shell_window));
         let kept = cx.try_global::<KeptParts>().cloned();

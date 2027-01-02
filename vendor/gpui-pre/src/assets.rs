@@ -99,6 +99,170 @@ pub struct YuvPlanes {
 #[derive(Clone, Debug)]
 pub struct YuvImage(pub Arc<YuvPlanes>);
 
+/// DRM FourCC for NV12 (`'N' | 'V'<<8 | '1'<<16 | '2'<<24`).
+#[cfg(target_os = "linux")]
+pub const DRM_FORMAT_NV12: u32 = u32::from_le_bytes(*b"NV12");
+
+/// An owned Linux DMA-BUF backing object (file descriptor + byte size).
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub struct DmaBufObject {
+    /// Owned DMA-BUF file descriptor (duplicated via `F_DUPFD_CLOEXEC`).
+    pub fd: std::os::fd::OwnedFd,
+    /// Allocation size in bytes.
+    pub size: u32,
+}
+
+/// Plane layout inside a [`DmaBufPlanes`] descriptor.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DmaBufPlane {
+    /// Index into `DmaBufBacking::objects`.
+    pub object_index: u32,
+    /// Byte offset from the start of the backing object.
+    pub offset: u32,
+    /// Row stride (pitch) in bytes.
+    pub stride: u32,
+}
+
+/// Live DMA-BUF backing held until all windows/GPU submissions referencing this frame drop it.
+#[cfg(target_os = "linux")]
+pub struct DmaBufBacking {
+    /// Backing DMA-BUF objects (1 for single-BO NV12, 2 for disjoint multi-BO NV12).
+    pub objects: Vec<DmaBufObject>,
+    /// Opaque lifetime guard keeping the upstream VA-API surface (`AVFrame`) pinned
+    /// until every Vulkan render pass finishes reading from the imported memory.
+    pub lifetime: Arc<dyn std::any::Any + Send + Sync>,
+    /// Optional CPU fallback returning tightly packed BGRA (`target_width x target_height x 4`)
+    /// if the Vulkan driver refuses this modifier or DMA-BUF import fails at runtime.
+    pub cpu_fallback: Option<Box<dyn Fn() -> Option<Vec<u8>> + Send + Sync + 'static>>,
+}
+
+#[cfg(target_os = "linux")]
+impl std::fmt::Debug for DmaBufBacking {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DmaBufBacking")
+            .field("objects", &self.objects)
+            .finish()
+    }
+}
+
+/// Metadata + consumable backing for a Linux DMA-BUF NV12 video frame.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub struct DmaBufPlanes {
+    /// Matrix and range for RGB conversion.
+    pub color_space: YuvColorSpace,
+    /// Allocated VA surface width in pixels (may be macroblock-aligned, e.g. 1920).
+    pub surface_width: u32,
+    /// Allocated VA surface height in pixels (may be macroblock-aligned, e.g. 1088).
+    pub surface_height: u32,
+    /// Visible coded video width (`<= surface_width`).
+    pub src_width: u32,
+    /// Visible coded video height (`<= surface_height`).
+    pub src_height: u32,
+    /// Target atlas tile width in pixels.
+    pub target_width: u32,
+    /// Target atlas tile height in pixels.
+    pub target_height: u32,
+    /// DRM FourCC (`DRM_FORMAT_NV12`).
+    pub drm_fourcc: u32,
+    /// DRM format modifier (e.g. `0` for linear, Intel Tile4, etc.).
+    pub drm_modifier: u64,
+    /// Layout of the Y (0) and UV (1) planes.
+    pub planes: [DmaBufPlane; 2],
+    /// Mirror horizontally during GPU conversion.
+    pub flip_horizontal: bool,
+    /// Borrowable backing shared safely across multiple windows / atlases.
+    pub backing: DmaBufBacking,
+}
+
+#[cfg(target_os = "linux")]
+impl DmaBufPlanes {
+    /// Construct a new DMA-BUF NV12 descriptor with shareable backing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        color_space: YuvColorSpace,
+        surface_width: u32,
+        surface_height: u32,
+        src_width: u32,
+        src_height: u32,
+        target_width: u32,
+        target_height: u32,
+        drm_fourcc: u32,
+        drm_modifier: u64,
+        planes: [DmaBufPlane; 2],
+        flip_horizontal: bool,
+        backing: DmaBufBacking,
+    ) -> Self {
+        Self {
+            color_space,
+            surface_width,
+            surface_height,
+            src_width,
+            src_height,
+            target_width,
+            target_height,
+            drm_fourcc,
+            drm_modifier,
+            planes,
+            flip_horizontal,
+            backing,
+        }
+    }
+
+    /// Returns the number of backing objects.
+    pub fn num_objects(&self) -> usize {
+        self.backing.objects.len()
+    }
+}
+
+/// A cheaply cloneable handle to a Linux DMA-BUF NV12 video frame for zero-copy GPU import.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug)]
+pub struct DmaBufImage(pub Arc<DmaBufPlanes>);
+
+#[cfg(target_os = "linux")]
+impl DmaBufImage {
+    /// Wrap a DMA-BUF NV12 frame for zero-copy GPU atlas upload.
+    pub fn new(planes: DmaBufPlanes) -> Self {
+        Self(Arc::new(planes))
+    }
+
+    /// Validates dimensions, fourcc, plane strides, and object indices.
+    pub fn is_valid(&self) -> bool {
+        let p = &self.0;
+        if p.drm_fourcc != DRM_FORMAT_NV12
+            || p.src_width < 2
+            || p.src_height < 2
+            || p.surface_width < p.src_width
+            || p.surface_height < p.src_height
+            || !p.surface_width.is_multiple_of(2)
+            || !p.surface_height.is_multiple_of(2)
+            || p.target_width == 0
+            || p.target_height == 0
+        {
+            return false;
+        }
+        let uv_row_bytes = p.src_width.div_ceil(2).saturating_mul(2);
+        if p.planes[0].stride < p.src_width || p.planes[1].stride < uv_row_bytes {
+            return false;
+        }
+        let backing = &p.backing;
+        let n = backing.objects.len();
+        if n == 0 || n > 2 {
+            return false;
+        }
+        for plane in &p.planes {
+            let idx = plane.object_index as usize;
+            if idx >= n || backing.objects[idx].size == 0 {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 impl YuvImage {
     /// Wrap raw YUV planes for GPU conversion.
     pub fn new(planes: YuvPlanes) -> Self {
@@ -163,6 +327,11 @@ enum RenderImageData {
         yuv: YuvImage,
         fallback: OnceLock<Frame>,
     },
+    #[cfg(target_os = "linux")]
+    DmaBuf {
+        dmabuf: DmaBufImage,
+        fallback: OnceLock<Frame>,
+    },
 }
 
 /// A cached and processed image, in BGRA format (or raw 4:2:0 YUV for GPU conversion).
@@ -185,6 +354,7 @@ impl Eq for RenderImage {}
 static NEXT_RENDER_IMAGE_ID: AtomicUsize = AtomicUsize::new(0);
 
 static YUV_ON_GPU: AtomicBool = AtomicBool::new(false);
+static DMABUF_ON_GPU: AtomicBool = AtomicBool::new(false);
 
 /// Whether the renderer converts YUV images on a real graphics card. Otherwise BGRA images are
 /// cheaper: the fallback here is slow and runs while the window draws.
@@ -195,6 +365,16 @@ pub fn yuv_on_gpu() -> bool {
 /// Set by the renderer when it opens or loses its device.
 pub fn set_yuv_on_gpu(on: bool) {
     YUV_ON_GPU.store(on, SeqCst);
+}
+
+/// Whether the renderer imports Linux DMA-BUF NV12 surfaces directly into the GPU atlas.
+pub fn dmabuf_on_gpu() -> bool {
+    DMABUF_ON_GPU.load(SeqCst)
+}
+
+/// Set by the renderer when it opens or loses a Vulkan device with DMA-BUF import support.
+pub fn set_dmabuf_on_gpu(on: bool) {
+    DMABUF_ON_GPU.store(on, SeqCst);
 }
 
 impl RenderImage {
@@ -229,6 +409,29 @@ impl RenderImage {
         }
     }
 
+    /// Create a single-frame image backed by a Linux DMA-BUF NV12 surface for zero-copy GPU import.
+    /// Returns `None` if `dmabuf` has invalid dimensions, strides, or backing descriptors.
+    #[cfg(target_os = "linux")]
+    pub fn from_dmabuf(dmabuf: DmaBufImage) -> Option<Self> {
+        dmabuf.is_valid().then(|| Self {
+            id: ImageId(NEXT_RENDER_IMAGE_ID.fetch_add(1, SeqCst)),
+            scale_factor: 1.0,
+            data: RenderImageData::DmaBuf {
+                dmabuf,
+                fallback: OnceLock::new(),
+            },
+        })
+    }
+
+    /// Returns the DMA-BUF handle when this image is DMA-BUF-backed and `frame_index == 0`.
+    #[cfg(target_os = "linux")]
+    pub fn dmabuf_image(&self, frame_index: usize) -> Option<&DmaBufImage> {
+        match &self.data {
+            RenderImageData::DmaBuf { dmabuf, .. } if frame_index == 0 => Some(dmabuf),
+            _ => None,
+        }
+    }
+
     /// Convert this image into a byte slice (BGRA).
     pub fn as_bytes(&self, frame_index: usize) -> Option<&[u8]> {
         match &self.data {
@@ -240,6 +443,13 @@ impl RenderImage {
                 Some(frame.buffer().as_raw().as_slice())
             }
             RenderImageData::Yuv { .. } => None,
+            #[cfg(target_os = "linux")]
+            RenderImageData::DmaBuf { dmabuf, fallback } if frame_index == 0 => {
+                let frame = fallback.get_or_init(|| dmabuf_to_bgra_frame(dmabuf));
+                Some(frame.buffer().as_raw().as_slice())
+            }
+            #[cfg(target_os = "linux")]
+            RenderImageData::DmaBuf { .. } => None,
         }
     }
 
@@ -257,6 +467,12 @@ impl RenderImage {
                 size(yuv.0.target_width.into(), yuv.0.target_height.into())
             }
             RenderImageData::Yuv { .. } => Size::default(),
+            #[cfg(target_os = "linux")]
+            RenderImageData::DmaBuf { dmabuf, .. } if frame_index == 0 => {
+                size(dmabuf.0.target_width.into(), dmabuf.0.target_height.into())
+            }
+            #[cfg(target_os = "linux")]
+            RenderImageData::DmaBuf { .. } => Size::default(),
         }
     }
 
@@ -274,6 +490,8 @@ impl RenderImage {
                 .map(|frame| frame.delay())
                 .unwrap_or(Delay::from_numer_denom_ms(100, 1)),
             RenderImageData::Yuv { .. } => Delay::from_numer_denom_ms(100, 1),
+            #[cfg(target_os = "linux")]
+            RenderImageData::DmaBuf { .. } => Delay::from_numer_denom_ms(100, 1),
         }
     }
 
@@ -282,6 +500,8 @@ impl RenderImage {
         match &self.data {
             RenderImageData::Frames(frames) => frames.len(),
             RenderImageData::Yuv { .. } => 1,
+            #[cfg(target_os = "linux")]
+            RenderImageData::DmaBuf { .. } => 1,
         }
     }
 }
@@ -404,11 +624,30 @@ fn yuv_to_bgra_frame(yuv: &YuvImage) -> Frame {
     Frame::new(RgbaImage::from_raw(p.target_width, p.target_height, bgra).expect("valid bgra"))
 }
 
+#[cfg(target_os = "linux")]
+fn dmabuf_to_bgra_frame(dmabuf: &DmaBufImage) -> Frame {
+    let p = &dmabuf.0;
+    let w = p.target_width.max(1);
+    let h = p.target_height.max(1);
+    if let Some(fallback) = p.backing.cpu_fallback.as_ref() {
+        if let Some(bgra) = fallback() {
+            if let Some(img) = RgbaImage::from_raw(w, h, bgra) {
+                return Frame::new(img);
+            }
+        }
+    }
+    Frame::new(RgbaImage::new(w, h))
+}
+
 impl fmt::Debug for RenderImage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let dims = match &self.data {
             RenderImageData::Frames(frames) => frames.first().map(|f| f.buffer().dimensions()),
             RenderImageData::Yuv { yuv, .. } => Some((yuv.0.target_width, yuv.0.target_height)),
+            #[cfg(target_os = "linux")]
+            RenderImageData::DmaBuf { dmabuf, .. } => {
+                Some((dmabuf.0.target_width, dmabuf.0.target_height))
+            }
         };
         f.debug_struct("ImageData")
             .field("id", &self.id)

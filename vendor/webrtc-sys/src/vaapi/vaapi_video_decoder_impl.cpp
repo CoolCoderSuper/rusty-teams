@@ -1,10 +1,15 @@
 #include "vaapi_video_decoder_impl.h"
 
 #include <dlfcn.h>
+#include <unistd.h>
+#include <va/va.h>
+#include <va/va_drmcommon.h>
 
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <mutex>
@@ -14,10 +19,12 @@
 #include "api/video/i420_buffer.h"
 #include "api/video/nv12_buffer.h"
 #include "api/video/video_frame.h"
+#include "livekit/linux_dmabuf_video_frame_buffer.h"
 #include "modules/video_coding/include/video_error_codes.h"
 #include "rtc_base/logging.h"
 #include "third_party/libyuv/include/libyuv/convert.h"
 #include "third_party/libyuv/include/libyuv/planar_functions.h"
+#include "vaapi_dmabuf_vpp.h"
 
 namespace webrtc {
 
@@ -83,6 +90,66 @@ struct AvPacketHeader {
   int stream_index;
   int flags;
 };
+
+// Public leading layouts of AVBufferRef, AVHWDeviceContext, and
+// AVVAAPIDeviceContext across FFmpeg 5..9 (64-bit LP64). FFmpeg 7 (libavutil
+// 59) removed the `internal` pointer field from AVHWDeviceContext so `type`
+// follows `av_class` directly. Both layouts are selected by `avutil_major` and
+// probed at runtime in VerifyAbiAndOffsets() before use.
+struct AvBufferRefHeader {
+  void* buffer;
+  uint8_t* data;
+  size_t size;
+};
+
+struct AvHwDeviceContextHeaderV58 {
+  const void* av_class;
+  void* internal;
+  int type;
+  void* hwctx;
+};
+
+struct AvHwDeviceContextHeaderV59 {
+  const void* av_class;
+  int type;
+  void* hwctx;
+};
+
+struct AvVaapiDeviceContextHeader {
+  VADisplay display;
+};
+
+std::atomic<bool> g_dmabuf_decode_enabled{false};
+std::atomic<bool> g_dmabuf_export_failed{false};
+
+bool IsDmaBufDecodeDisabledByEnv() {
+  static const bool disabled = [] {
+    if (const char* val = std::getenv("CALLING_DMABUF_VIDEO")) {
+      if (std::strcmp(val, "0") == 0) {
+        return true;
+      }
+    }
+    if (const char* val = std::getenv("CALLING_GPU_VIDEO")) {
+      if (std::strcmp(val, "0") == 0) {
+        return true;
+      }
+    }
+    return livekit_ffi::IsVaapiDmaBufDisabledByEnv();
+  }();
+  return disabled;
+}
+
+// Per libva spec, vaExportSurfaceHandle does not synchronize pending decode
+// work, and Vulkan drivers (Intel xe, AMD RADV, NVIDIA, multi-GPU) do not
+// guarantee implicit dma_resv sync on raw external-memory imports. Sync by
+// default before export; CALLING_DMABUF_SYNC=0 opts out for benchmarking.
+bool ShouldSyncBeforeDmaBufExport() {
+  static const bool sync = [] {
+    const char* val = std::getenv("CALLING_DMABUF_SYNC");
+    return !(val && std::strcmp(val, "0") == 0);
+  }();
+  return sync;
+}
 
 struct SonamePair {
   const char* avcodec;
@@ -157,6 +224,7 @@ struct VaapiFfmpegApi {
   // libavutil functions
   unsigned (*avutil_version)() = nullptr;
   int (*av_hwdevice_find_type_by_name)(const char* name) = nullptr;
+  void* (*av_hwdevice_ctx_alloc)(int type) = nullptr;
   int (*av_hwdevice_ctx_create)(void** device_ctx,
                                 int type,
                                 const char* device,
@@ -168,6 +236,7 @@ struct VaapiFfmpegApi {
   void* (*av_buffer_ref)(void* buf) = nullptr;
   void (*av_buffer_unref)(void** buf) = nullptr;
   void* (*av_frame_alloc)() = nullptr;
+  void* (*av_frame_clone)(const void* src) = nullptr;
   void (*av_frame_free)(void** frame) = nullptr;
   void (*av_frame_unref)(void* frame) = nullptr;
   int (*av_get_pix_fmt)(const char* name) = nullptr;
@@ -191,9 +260,44 @@ struct VaapiFfmpegApi {
   int pix_fmt_nv12 = kAvPixFmtNone;
   int pix_fmt_yuv420p = kAvPixFmtNone;
   size_t hw_device_ctx_offset = 0;
+  bool dmabuf_abi_verified = false;
 };
 
 namespace {
+
+bool ReadAvHwDeviceContext(const VaapiFfmpegApi* api,
+                           const void* hw_device_buf_ref,
+                           const void** out_av_class,
+                           int* out_type,
+                           void** out_hwctx) {
+  if (!api || !hw_device_buf_ref) {
+    return false;
+  }
+  const auto* buf_ref = static_cast<const AvBufferRefHeader*>(hw_device_buf_ref);
+  if (!buf_ref->buffer || !buf_ref->data) {
+    return false;
+  }
+  if (api->avutil_major >= 59) {
+    if (buf_ref->size < sizeof(AvHwDeviceContextHeaderV59)) {
+      return false;
+    }
+    const auto* dev_ctx =
+        reinterpret_cast<const AvHwDeviceContextHeaderV59*>(buf_ref->data);
+    *out_av_class = dev_ctx->av_class;
+    *out_type = dev_ctx->type;
+    *out_hwctx = dev_ctx->hwctx;
+    return true;
+  }
+  if (buf_ref->size < sizeof(AvHwDeviceContextHeaderV58)) {
+    return false;
+  }
+  const auto* dev_ctx =
+      reinterpret_cast<const AvHwDeviceContextHeaderV58*>(buf_ref->data);
+  *out_av_class = dev_ctx->av_class;
+  *out_type = dev_ctx->type;
+  *out_hwctx = dev_ctx->hwctx;
+  return true;
+}
 
 bool VerifyAbiAndOffsets(VaapiFfmpegApi* api) {
   // 1. Resolve VA-API device type and pixel format IDs by name (no enum guesses).
@@ -304,6 +408,37 @@ bool VerifyAbiAndOffsets(VaapiFfmpegApi* api) {
     return false;
   }
 
+  // 5. Probe AVBufferRef + AVHWDeviceContext + AVVAAPIDeviceContext layout for
+  // zero-copy DMA-BUF export (both FFmpeg 5/6 libavutil <=58 with `internal`
+  // and FFmpeg 7+ libavutil >=59 without `internal`). If a future FFmpeg major
+  // shifts this layout, keep VA-API copy-back working and disable DMA-BUF
+  // export instead of risking a bad pointer dereference in vaDisplayIsValid().
+  api->dmabuf_abi_verified = false;
+  if (api->av_frame_clone != nullptr && api->av_hwdevice_ctx_alloc != nullptr) {
+    void* probe_dev = api->av_hwdevice_ctx_alloc(api->hw_type_vaapi);
+    if (probe_dev) {
+      const void* av_class = nullptr;
+      int type = 0;
+      void* hwctx = nullptr;
+      if (ReadAvHwDeviceContext(api, probe_dev, &av_class, &type, &hwctx) &&
+          av_class != nullptr && type == api->hw_type_vaapi &&
+          hwctx != nullptr) {
+        const auto* va_ctx =
+            static_cast<const AvVaapiDeviceContextHeader*>(hwctx);
+        if (va_ctx->display == nullptr) {
+          api->dmabuf_abi_verified = true;
+        }
+      }
+      api->av_buffer_unref(&probe_dev);
+    }
+    if (!api->dmabuf_abi_verified) {
+      RTC_LOG(LS_WARNING)
+          << "VA-API FFmpeg loader: AVHWDeviceContext layout check failed for "
+             "libavutil major "
+          << api->avutil_major << "; disabling zero-copy DMA-BUF export";
+    }
+  }
+
   return true;
 }
 
@@ -363,6 +498,12 @@ VaapiFfmpegApi* TryLoadPair(const SonamePair& pair) {
     delete api;
     return nullptr;
   }
+
+  // Optional symbols used only for zero-copy DMA-BUF decode export.
+  api->av_frame_clone = reinterpret_cast<void* (*)(const void*)>(
+      dlsym(avutil, "av_frame_clone"));
+  api->av_hwdevice_ctx_alloc = reinterpret_cast<void* (*)(int)>(
+      dlsym(avutil, "av_hwdevice_ctx_alloc"));
 
   api->avcodec_major = api->avcodec_version() >> 16;
   api->avutil_major = api->avutil_version() >> 16;
@@ -447,6 +588,20 @@ bool VaapiFfmpegProbeDevice(const VaapiFfmpegApi* api,
   }
   api->av_buffer_unref(&hw_ctx);
   return true;
+}
+
+bool VaapiFfmpegSupportsDmaBufExport(const VaapiFfmpegApi* api) {
+  return api != nullptr && api->dmabuf_abi_verified &&
+         !g_dmabuf_export_failed.load(std::memory_order_relaxed);
+}
+
+void SetVaapiDmaBufDecodeEnabled(bool enabled) {
+  g_dmabuf_decode_enabled.store(enabled, std::memory_order_relaxed);
+}
+
+bool IsVaapiDmaBufDecodeEnabled() {
+  return g_dmabuf_decode_enabled.load(std::memory_order_relaxed) &&
+         !IsDmaBufDecodeDisabledByEnv();
 }
 
 VaapiVideoDecoderImpl::VaapiVideoDecoderImpl(VideoCodecType codec_type,
@@ -572,6 +727,8 @@ void ReleaseSharedHwDeviceCtx(const VaapiFfmpegApi* api,
 }  // namespace
 
 bool VaapiVideoDecoderImpl::OpenCodec(bool use_hardware) {
+  va_display_ = nullptr;
+  can_export_dmabuf_ = false;
   const char* codec_name = FfmpegCodecName();
   if (!codec_name) {
     return false;
@@ -602,13 +759,32 @@ bool VaapiVideoDecoderImpl::OpenCodec(bool use_hardware) {
   api_->av_opt_set(codec_ctx_, "flags", "+low_delay", 0);
 
   if (use_hardware) {
-    api_->av_opt_set_int(codec_ctx_, "extra_hw_frames", 2, 0);
+    // Keep extra VA surfaces in the pool so 1-2 in-flight DMA-BUF frames
+    // held by the GPU renderer cannot starve the decoder DPB.
+    api_->av_opt_set_int(codec_ctx_, "extra_hw_frames", 8, 0);
     void* ctx_hw_ref = api_->av_buffer_ref(hw_device_ctx_);
     if (!ctx_hw_ref) {
       return false;
     }
     std::memcpy(static_cast<uint8_t*>(codec_ctx_) + api_->hw_device_ctx_offset,
                 &ctx_hw_ref, sizeof(void*));
+
+    if (VaapiFfmpegSupportsDmaBufExport(api_) &&
+        api_->av_frame_clone != nullptr) {
+      const void* av_class = nullptr;
+      int type = 0;
+      void* hwctx = nullptr;
+      if (ReadAvHwDeviceContext(api_, hw_device_ctx_, &av_class, &type,
+                                &hwctx) &&
+          type == api_->hw_type_vaapi && hwctx != nullptr) {
+        VADisplay dpy =
+            static_cast<const AvVaapiDeviceContextHeader*>(hwctx)->display;
+        if (dpy && vaDisplayIsValid(dpy)) {
+          va_display_ = dpy;
+          can_export_dmabuf_ = true;
+        }
+      }
+    }
   }
 
   const int open_ret = api_->avcodec_open2(codec_ctx_, codec, nullptr);
@@ -691,6 +867,8 @@ int32_t VaapiVideoDecoderImpl::RegisterDecodeCompleteCallback(
 }
 
 int32_t VaapiVideoDecoderImpl::Release() {
+  va_display_ = nullptr;
+  can_export_dmabuf_ = false;
   if (api_) {
     if (packet_) {
       api_->av_packet_free(&packet_);
@@ -707,9 +885,139 @@ int32_t VaapiVideoDecoderImpl::Release() {
     ReleaseSharedHwDeviceCtx(api_, &hw_device_ctx_, &owns_shared_device_ref_);
   }
   buffer_pool_.Release();
+  va_display_ = nullptr;
+  can_export_dmabuf_ = false;
   consecutive_errors_ = 0;
   sw_fallback_active_ = false;
   return WEBRTC_VIDEO_CODEC_OK;
+}
+
+scoped_refptr<VideoFrameBuffer> VaapiVideoDecoderImpl::TryExportDmaBuf(
+    int width,
+    int height) {
+  if (!api_ || !api_->av_frame_clone || !va_display_ || !hw_frame_ ||
+      width < 2 || height < 2) {
+    return nullptr;
+  }
+  const auto* hw_hdr = static_cast<const AvFrameHeader*>(hw_frame_);
+  const VASurfaceID surface_id = static_cast<VASurfaceID>(
+      reinterpret_cast<uintptr_t>(hw_hdr->data[3]));
+  if (surface_id == VA_INVALID_SURFACE) {
+    return nullptr;
+  }
+
+  if (ShouldSyncBeforeDmaBufExport()) {
+    const VAStatus sync_st = vaSyncSurface(va_display_, surface_id);
+    if (sync_st != VA_STATUS_SUCCESS) {
+      RTC_LOG(LS_WARNING) << "VA-API decoder: vaSyncSurface before DMA-BUF "
+                             "export failed (status="
+                          << sync_st << ")";
+      return nullptr;
+    }
+  }
+
+  VADRMPRIMESurfaceDescriptor prime = {};
+  for (auto& obj : prime.objects) {
+    obj.fd = -1;
+  }
+  const VAStatus exp_st = vaExportSurfaceHandle(
+      va_display_, surface_id, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
+      VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_COMPOSED_LAYERS, &prime);
+  if (exp_st != VA_STATUS_SUCCESS) {
+    if (exp_st == VA_STATUS_ERROR_UNIMPLEMENTED ||
+        exp_st == VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE ||
+        exp_st == VA_STATUS_ERROR_INVALID_PARAMETER) {
+      can_export_dmabuf_ = false;
+      g_dmabuf_export_failed.store(true, std::memory_order_relaxed);
+    }
+    RTC_LOG(LS_WARNING) << "VA-API decoder: vaExportSurfaceHandle failed "
+                           "(status="
+                        << exp_st << "); falling back to CPU readback";
+    return nullptr;
+  }
+
+  auto close_prime_fds = [&prime]() {
+    const uint32_t count = prime.num_objects <= 4 ? prime.num_objects : 4;
+    for (uint32_t i = 0; i < count; ++i) {
+      if (prime.objects[i].fd >= 0) {
+        close(prime.objects[i].fd);
+        prime.objects[i].fd = -1;
+      }
+    }
+  };
+
+  const uint32_t min_uv_stride = static_cast<uint32_t>((width + 1) & ~1);
+  if (prime.num_objects < 1 || prime.num_objects > 2 ||
+      prime.num_layers != 1 || prime.layers[0].num_planes != 2 ||
+      prime.layers[0].drm_format != livekit::kDrmFormatNv12 ||
+      prime.width < static_cast<uint32_t>(width) ||
+      prime.height < static_cast<uint32_t>(height) ||
+      (prime.width % 2) != 0 || (prime.height % 2) != 0 ||
+      prime.layers[0].pitch[0] < static_cast<uint32_t>(width) ||
+      prime.layers[0].pitch[1] < min_uv_stride) {
+    RTC_LOG(LS_WARNING)
+        << "VA-API decoder: exported DRM PRIME layout unsupported (objects="
+        << prime.num_objects << ", layers=" << prime.num_layers
+        << ", planes=" << prime.layers[0].num_planes
+        << ", fourcc=" << prime.layers[0].drm_format
+        << ", surface=" << prime.width << "x" << prime.height
+        << "); disabling DMA-BUF export for this decoder";
+    can_export_dmabuf_ = false;
+    g_dmabuf_export_failed.store(true, std::memory_order_relaxed);
+    close_prime_fds();
+    return nullptr;
+  }
+
+  const uint64_t modifier = prime.objects[0].drm_format_modifier;
+  if (modifier == livekit::kDrmFormatModInvalid) {
+    close_prime_fds();
+    return nullptr;
+  }
+  if (prime.num_objects == 2 &&
+      prime.objects[1].drm_format_modifier != modifier) {
+    close_prime_fds();
+    return nullptr;
+  }
+
+  livekit::LinuxDmaBufPlaneSpec specs[2];
+  for (uint32_t p = 0; p < 2; ++p) {
+    const uint32_t obj_idx = prime.layers[0].object_index[p];
+    if (obj_idx >= prime.num_objects || prime.objects[obj_idx].fd < 0 ||
+        prime.layers[0].pitch[p] == 0) {
+      close_prime_fds();
+      return nullptr;
+    }
+    specs[p].fd = prime.objects[obj_idx].fd;
+    specs[p].offset = prime.layers[0].offset[p];
+    specs[p].stride = prime.layers[0].pitch[p];
+    specs[p].size = prime.objects[obj_idx].size;
+  }
+
+  // Keep a ref to the decoded AVFrame (which holds the VA surface and its
+  // hw_frames_ctx/hw_device_ctx) until the DMA-BUF buffer is released after
+  // Vulkan finishes sampling it.
+  void* held_frame = api_->av_frame_clone(hw_frame_);
+  if (!held_frame) {
+    close_prime_fds();
+    return nullptr;
+  }
+  const VaapiFfmpegApi* api = api_;
+  auto on_release = [api, held_frame]() mutable {
+    if (held_frame) {
+      api->av_frame_free(&held_frame);
+    }
+  };
+
+  auto dmabuf = livekit::LinuxDmaBufVideoFrameBuffer::Create(
+      static_cast<int>(prime.width), static_cast<int>(prime.height), 0, 0,
+      width, height, width, height, livekit::kDrmFormatNv12, modifier, specs, 2,
+      std::move(on_release), nullptr);
+  close_prime_fds();
+  if (!dmabuf) {
+    api_->av_frame_free(&held_frame);
+    return nullptr;
+  }
+  return dmabuf;
 }
 
 int32_t VaapiVideoDecoderImpl::RecordDecodeError(int32_t error_code) {
@@ -752,6 +1060,38 @@ int32_t VaapiVideoDecoderImpl::DrainFrames(const EncodedImage& input_image,
     }
 
     const auto* hw_hdr = static_cast<const AvFrameHeader*>(hw_frame_);
+    if (hw_hdr->format == api_->pix_fmt_vaapi && can_export_dmabuf_ &&
+        IsVaapiDmaBufDecodeEnabled() && hw_hdr->width > 0 &&
+        hw_hdr->height > 0) {
+      if (scoped_refptr<VideoFrameBuffer> dmabuf =
+              TryExportDmaBuf(hw_hdr->width, hw_hdr->height)) {
+        int64_t frame_pts = kAvNoptsValue;
+        std::memcpy(&frame_pts,
+                    static_cast<const uint8_t*>(hw_frame_) + kAvFramePtsOffset,
+                    sizeof(int64_t));
+        api_->av_frame_unref(hw_frame_);
+
+        const uint32_t rtp_ts = (frame_pts != kAvNoptsValue)
+                                    ? static_cast<uint32_t>(frame_pts)
+                                    : input_image.RtpTimestamp();
+
+        VideoFrame::Builder builder =
+            VideoFrame::Builder()
+                .set_video_frame_buffer(std::move(dmabuf))
+                .set_timestamp_rtp(rtp_ts);
+        if (input_image.ColorSpace()) {
+          builder.set_color_space(*input_image.ColorSpace());
+        }
+        VideoFrame decoded_frame = builder.build();
+
+        const int32_t decode_time_ms =
+            static_cast<int32_t>((NowMicros() - decode_start_us) / 1000);
+        decoded_complete_callback_->Decoded(decoded_frame, decode_time_ms, qp);
+        *received_any = true;
+        continue;
+      }
+    }
+
     const AvFrameHeader* src_hdr = nullptr;
     if (hw_hdr->format == api_->pix_fmt_vaapi) {
       api_->av_frame_unref(sw_frame_);

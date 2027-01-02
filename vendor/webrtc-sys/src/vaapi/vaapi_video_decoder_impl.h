@@ -31,6 +31,18 @@ bool VaapiFfmpegSupportsCodec(const VaapiFfmpegApi* api,
 bool VaapiFfmpegProbeDevice(const VaapiFfmpegApi* api,
                             const char* drm_device_path);
 
+// Returns true if the loaded FFmpeg passed the AVHWDeviceContext ABI probe for
+// DMA-BUF export and no runtime VA-API DMA-BUF export refusal has occurred.
+bool VaapiFfmpegSupportsDmaBufExport(const VaapiFfmpegApi* api);
+
+// Enables or disables zero-copy DMA-BUF export from VA-API hardware decoders.
+// Off by default until the GPU renderer confirms Vulkan DMA-BUF import support.
+void SetVaapiDmaBufDecodeEnabled(bool enabled);
+
+// Returns true when zero-copy VA-API DMA-BUF decode export is active (enabled
+// by the renderer and not disabled by environment killswitches).
+bool IsVaapiDmaBufDecodeEnabled();
+
 class VaapiVideoDecoderImpl : public VideoDecoder {
  public:
   VaapiVideoDecoderImpl(VideoCodecType codec_type,
@@ -58,6 +70,7 @@ class VaapiVideoDecoderImpl : public VideoDecoder {
                       int64_t decode_start_us,
                       std::optional<uint8_t> qp,
                       bool* received_any);
+  scoped_refptr<VideoFrameBuffer> TryExportDmaBuf(int width, int height);
 
   const VideoCodecType codec_type_;
   const std::string drm_device_path_;
@@ -65,6 +78,7 @@ class VaapiVideoDecoderImpl : public VideoDecoder {
   const VaapiFfmpegApi* api_ = nullptr;
 
   void* hw_device_ctx_ = nullptr;
+  void* va_display_ = nullptr;
   bool owns_shared_device_ref_ = false;
   void* codec_ctx_ = nullptr;
   void* hw_frame_ = nullptr;
@@ -76,6 +90,7 @@ class VaapiVideoDecoderImpl : public VideoDecoder {
   H264BitstreamParser h264_bitstream_parser_;
   int consecutive_errors_ = 0;
   bool can_map_hwframe_ = true;
+  bool can_export_dmabuf_ = false;
   bool sw_fallback_active_ = false;
 };
 

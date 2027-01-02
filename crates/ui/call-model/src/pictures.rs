@@ -2,6 +2,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
+use calling::DmaBufPicture;
 use calling::{VideoHub, VideoKey, VideoPicture, VideoPixelFormat, VideoSurface, YuvPicture};
 use gpui_kit::*;
 use image::{Frame, RgbaImage};
@@ -45,10 +47,95 @@ fn render_yuv_image(yuv: YuvPicture) -> Option<Arc<RenderImage>> {
     RenderImage::from_yuv(image).map(Arc::new)
 }
 
+#[cfg(target_os = "linux")]
+fn render_dmabuf_image(dmabuf: DmaBufPicture) -> Option<Arc<RenderImage>> {
+    let objects = dmabuf
+        .objects
+        .into_iter()
+        .map(|obj| DmaBufObject {
+            fd: obj.fd,
+            size: obj.size,
+        })
+        .collect();
+    let buffer = dmabuf.buffer;
+    let fallback_buffer = Arc::clone(&buffer);
+    let (src_w, src_h, dst_w, dst_h, flip) = (
+        dmabuf.src_width,
+        dmabuf.src_height,
+        dmabuf.width,
+        dmabuf.height,
+        dmabuf.flip_horizontal,
+    );
+    let cpu_fallback = Box::new(move || {
+        let picture = calling::video_frame::bgra_from_dmabuf_buffer(
+            fallback_buffer.as_ref(),
+            src_w,
+            src_h,
+            dst_w,
+            dst_h,
+            flip,
+        );
+        (!picture.bgra.is_empty()).then_some(picture.bgra)
+    });
+    let backing = DmaBufBacking {
+        objects,
+        lifetime: buffer,
+        cpu_fallback: Some(cpu_fallback),
+    };
+    let planes = DmaBufPlanes::new(
+        YuvColorSpace::Bt601Limited,
+        dmabuf.surface_width,
+        dmabuf.surface_height,
+        dmabuf.src_width,
+        dmabuf.src_height,
+        dmabuf.width,
+        dmabuf.height,
+        dmabuf.drm_fourcc,
+        dmabuf.drm_modifier,
+        [
+            DmaBufPlane {
+                object_index: dmabuf.planes[0].object_index,
+                offset: dmabuf.planes[0].offset,
+                stride: dmabuf.planes[0].stride,
+            },
+            DmaBufPlane {
+                object_index: dmabuf.planes[1].object_index,
+                offset: dmabuf.planes[1].offset,
+                stride: dmabuf.planes[1].stride,
+            },
+        ],
+        dmabuf.flip_horizontal,
+        backing,
+    );
+    RenderImage::from_dmabuf(DmaBufImage::new(planes)).map(Arc::new)
+}
+
 fn render_surface(surface: VideoSurface) -> Option<Arc<RenderImage>> {
     match surface {
         VideoSurface::Bgra(picture) => render_image(picture),
         VideoSurface::Yuv(yuv) => render_yuv_image(yuv),
+        #[cfg(target_os = "linux")]
+        VideoSurface::DmaBuf(dmabuf) => {
+            let fallback_buffer = Arc::clone(&dmabuf.buffer);
+            let (src_w, src_h, dst_w, dst_h, flip) = (
+                dmabuf.src_width,
+                dmabuf.src_height,
+                dmabuf.width,
+                dmabuf.height,
+                dmabuf.flip_horizontal,
+            );
+            render_dmabuf_image(dmabuf).or_else(|| {
+                let bgra = calling::video_frame::bgra_from_dmabuf_buffer(
+                    fallback_buffer.as_ref(),
+                    src_w,
+                    src_h,
+                    dst_w,
+                    dst_h,
+                    flip,
+                );
+                render_image(bgra)
+            })
+        }
     }
 }
 
@@ -57,11 +144,15 @@ impl CallPictures {
     pub fn apply(&mut self, hub: &VideoHub, cx: &mut App) -> bool {
         // The window may have opened, or lost its graphics card, since the last pictures.
         calling::video_frame::set_window_takes_yuv(yuv_on_gpu());
+        calling::video_frame::set_window_takes_dmabuf(dmabuf_on_gpu());
         let now = Instant::now();
         let mut changed = false;
         for (key, surface) in hub.drain_surfaces() {
-            let surface = Arc::try_unwrap(surface).unwrap_or_else(|shared| (*shared).clone());
-            let Some(image) = render_surface(surface) else {
+            let image = match Arc::try_unwrap(surface) {
+                Ok(surface) => render_surface(surface),
+                Err(shared) => render_image(shared.to_bgra()),
+            };
+            let Some(image) = image else {
                 continue;
             };
             if let Some(previous) = self.shown.insert(
@@ -501,6 +592,668 @@ mod tests {
         for i in 0..ids.len() {
             for j in (i + 1)..ids.len() {
                 assert_ne!(ids[i], ids[j], "image IDs must never collide: {ids:?}");
+            }
+        }
+    }
+
+    static DMABUF_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct DmaBufTestGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        ctx: Option<gpui_wgpu::WgpuContext>,
+        prev_dmabuf_on_gpu: bool,
+    }
+
+    impl DmaBufTestGuard {
+        fn acquire() -> Self {
+            let lock = DMABUF_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let prev_dmabuf_on_gpu = gpui_kit::dmabuf_on_gpu();
+            Self {
+                _lock: lock,
+                ctx: None,
+                prev_dmabuf_on_gpu,
+            }
+        }
+
+        fn track_context(&mut self, ctx: &gpui_wgpu::WgpuContext) {
+            ctx.errors().reset_dmabuf_disabled_for_test();
+            self.ctx = Some(ctx.clone());
+        }
+    }
+
+    impl Drop for DmaBufTestGuard {
+        fn drop(&mut self) {
+            if let Some(ctx) = self.ctx.as_ref() {
+                ctx.errors().reset_dmabuf_disabled_for_test();
+            }
+            gpui_kit::set_dmabuf_on_gpu(self.prev_dmabuf_on_gpu);
+            calling::video_frame::set_window_takes_dmabuf(self.prev_dmabuf_on_gpu);
+        }
+    }
+
+    fn count_open_fds() -> usize {
+        std::fs::read_dir("/proc/self/fd")
+            .map(|entries| entries.count())
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn gpu_dmabuf_atlas_imports_vaapi_h264_1080p_and_matches_cpu() {
+        let mut _guard = DmaBufTestGuard::acquire();
+        let Ok((ctx, _)) = gpui_wgpu::WgpuContext::new_headless() else {
+            return;
+        };
+        _guard.track_context(&ctx);
+        let atlas = WgpuAtlas::from_context(&ctx);
+        if !atlas.dmabuf_enabled() {
+            eprintln!("skipping DMA-BUF Vulkan test: adapter does not support DMA-BUF import");
+            return;
+        }
+        assert!(gpui_kit::dmabuf_on_gpu());
+        calling::video_frame::set_window_takes_yuv(true);
+        calling::video_frame::set_window_takes_dmabuf(true);
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+
+        let fds_before = count_open_fds();
+        let mut dmabuf_count = 0usize;
+        let mut compared = false;
+        let Some((decoder_impl, decode_time_s, frames_decoded, _)) = rt.block_on(
+            calling::video_frame::loopback_stream_surfaces(
+                "video/h264",
+                1920,
+                1080,
+                2560,
+                20,
+                |surface| {
+                    let VideoSurface::DmaBuf(dmabuf) = surface else {
+                        return;
+                    };
+                    dmabuf_count += 1;
+                    let cpu_ref = if !compared {
+                        eprintln!(
+                            "First VA-API DMA-BUF: surface={}x{} visible={}x{} target={}x{} modifier=0x{:x} planes={:?}",
+                            dmabuf.surface_width,
+                            dmabuf.surface_height,
+                            dmabuf.src_width,
+                            dmabuf.src_height,
+                            dmabuf.width,
+                            dmabuf.height,
+                            dmabuf.drm_modifier,
+                            dmabuf.planes
+                        );
+                        Some(dmabuf.to_bgra())
+                    } else {
+                        None
+                    };
+
+                    let image =
+                        render_surface(VideoSurface::DmaBuf(dmabuf)).expect("dmabuf RenderImage");
+                    let handle = image.dmabuf_image(0).expect("dmabuf image handle");
+                    let key = AtlasKey::Image(RenderImageParams {
+                        image_id: image.id,
+                        frame_index: 0,
+                    });
+                    let tile = atlas
+                        .get_or_insert_dmabuf(key.clone(), handle)
+                        .expect("dmabuf insert")
+                        .expect("dmabuf Vulkan tile");
+                    atlas.before_frame();
+                    if let Some(cpu_pic) = cpu_ref {
+                        let gpu_bgra = atlas.read_tile_bytes(tile);
+                        compare_bgra(
+                            &format!("vaapi_dmabuf_h264_{}x{}", cpu_pic.width, cpu_pic.height),
+                            &gpu_bgra,
+                            &cpu_pic.bgra,
+                            2,
+                        );
+                        // Also verify the bottom 16 rows specifically to prove zero 1080/1088 padding bleed.
+                        let row_bytes = cpu_pic.width as usize * 4;
+                        let tail_start = (cpu_pic.height as usize - 16) * row_bytes;
+                        compare_bgra(
+                            "vaapi_dmabuf_h264_bottom16_rows",
+                            &gpu_bgra[tail_start..],
+                            &cpu_pic.bgra[tail_start..],
+                            2,
+                        );
+                        compared = true;
+                    }
+                    atlas.remove(&key);
+                    let _ = ctx.device.poll(wgpu::PollType::Poll);
+                },
+            ),
+        ) else {
+            eprintln!("skipping DMA-BUF Vulkan test: H.264 loopback unavailable");
+            return;
+        };
+
+        eprintln!(
+            "VA-API DMA-BUF loopback: decoder='{decoder_impl}' frames={frames_decoded} total_decode_time={decode_time_s:.4}s imported={dmabuf_count}"
+        );
+        if !decoder_impl.contains("VAAPI") {
+            eprintln!("skipping DMA-BUF assertions: decoder is not VAAPI ({decoder_impl})");
+            return;
+        }
+
+        // Poll device so all DropCallbacks run and release VA-API frames & fds.
+        let _ = ctx.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+        let fds_after = count_open_fds();
+        eprintln!(
+            "DMA-BUF frames imported={dmabuf_count}, open FDs before={fds_before}, after={fds_after}"
+        );
+        assert!(
+            dmabuf_count >= 10,
+            "expected at least 10 zero-copy DMA-BUF frames from VA-API decoder, got {dmabuf_count}"
+        );
+        assert!(
+            compared,
+            "expected pixel comparison on a VA-API DMA-BUF frame"
+        );
+        assert!(
+            fds_after <= fds_before + 16,
+            "suspected FD leak: before={fds_before}, after={fds_after}"
+        );
+    }
+
+    #[test]
+    fn gpu_dmabuf_unsupported_modifier_falls_back_to_cpu_without_losing_frame() {
+        let mut _guard = DmaBufTestGuard::acquire();
+        let Ok((ctx, _)) = gpui_wgpu::WgpuContext::new_headless() else {
+            return;
+        };
+        _guard.track_context(&ctx);
+        let atlas = WgpuAtlas::from_context(&ctx);
+        if !atlas.dmabuf_enabled() {
+            return;
+        }
+        calling::video_frame::set_window_takes_yuv(true);
+        calling::video_frame::set_window_takes_dmabuf(true);
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let Some((surfaces, decoder_impl, _, _)) = rt.block_on(
+            calling::video_frame::loopback_decoded_surfaces("video/h264", 640, 360, 640, 5),
+        ) else {
+            return;
+        };
+        if !decoder_impl.contains("VAAPI") {
+            return;
+        }
+        let Some(VideoSurface::DmaBuf(mut dmabuf)) = surfaces
+            .into_iter()
+            .find(|s| matches!(s, VideoSurface::DmaBuf(_)))
+        else {
+            panic!("expected at least one VA-API DMA-BUF surface");
+        };
+
+        let expected = dmabuf.to_bgra();
+        // Force an unknown DRM modifier so Vulkan rejects it and restores the backing.
+        dmabuf.drm_modifier = 0x00fe_edfa_ce00_0001;
+        let image = render_surface(VideoSurface::DmaBuf(dmabuf)).expect("dmabuf RenderImage");
+        let handle = image.dmabuf_image(0).expect("dmabuf handle");
+        let key = AtlasKey::Image(RenderImageParams {
+            image_id: image.id,
+            frame_index: 0,
+        });
+        let tile = atlas
+            .get_or_insert_dmabuf(key, handle)
+            .expect("dmabuf insert ok");
+        assert!(
+            tile.is_none(),
+            "unsupported modifier must decline GPU import"
+        );
+
+        // Backing must still be intact so RenderImage::as_bytes() produces the exact fallback frame.
+        let fallback_bytes = image.as_bytes(0).expect("fallback BGRA bytes");
+        assert_eq!(fallback_bytes.len(), expected.bgra.len());
+        compare_bgra(
+            "dmabuf_unsupported_modifier_fallback",
+            fallback_bytes,
+            &expected.bgra,
+            0,
+        );
+    }
+
+    #[test]
+    fn gpu_dmabuf_three_consecutive_failures_disable_dmabuf_and_fall_back() {
+        let mut _guard = DmaBufTestGuard::acquire();
+        let Ok((ctx, _)) = gpui_wgpu::WgpuContext::new_headless() else {
+            return;
+        };
+        _guard.track_context(&ctx);
+        let atlas = WgpuAtlas::from_context(&ctx);
+        if !atlas.dmabuf_enabled() {
+            return;
+        }
+        calling::video_frame::set_window_takes_yuv(true);
+        calling::video_frame::set_window_takes_dmabuf(true);
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let Some((surfaces, decoder_impl, _, _)) = rt.block_on(
+            calling::video_frame::loopback_decoded_surfaces("video/vp9", 640, 360, 640, 6),
+        ) else {
+            return;
+        };
+        if !decoder_impl.contains("VAAPI") {
+            return;
+        }
+        let dmabufs: Vec<_> = surfaces
+            .into_iter()
+            .filter_map(|s| match s {
+                VideoSurface::DmaBuf(d) => Some(d),
+                _ => None,
+            })
+            .take(3)
+            .collect();
+        if dmabufs.len() < 3 {
+            return;
+        }
+
+        for (idx, mut dmabuf) in dmabufs.into_iter().enumerate() {
+            let expected = dmabuf.to_bgra();
+            dmabuf.drm_modifier = 0x00fe_edfa_ce00_0001;
+            let image = render_surface(VideoSurface::DmaBuf(dmabuf)).expect("dmabuf RenderImage");
+            let handle = image.dmabuf_image(0).expect("dmabuf handle");
+            let key = AtlasKey::Image(RenderImageParams {
+                image_id: image.id,
+                frame_index: 0,
+            });
+            let tile = atlas
+                .get_or_insert_dmabuf(key, handle)
+                .expect("dmabuf insert ok");
+            assert!(tile.is_none(), "failure #{idx} must decline GPU import");
+            let fallback_bytes = image.as_bytes(0).expect("fallback BGRA bytes");
+            compare_bgra(
+                &format!("dmabuf_auto_disable_fallback_{idx}"),
+                fallback_bytes,
+                &expected.bgra,
+                0,
+            );
+            if idx < 2 {
+                assert!(
+                    atlas.dmabuf_enabled(),
+                    "should stay enabled until 3 consecutive failures (idx={idx})"
+                );
+            }
+        }
+        assert!(
+            !atlas.dmabuf_enabled(),
+            "atlas must auto-disable DMA-BUF after 3 consecutive import failures"
+        );
+        assert!(
+            !gpui_kit::dmabuf_on_gpu(),
+            "global dmabuf_on_gpu flag must flip to false after auto-disable"
+        );
+        // Opening a second window on the same device must NOT re-enable DMA-BUF.
+        let second_window_atlas = WgpuAtlas::from_context(&ctx);
+        assert!(
+            !second_window_atlas.dmabuf_enabled(),
+            "second window on the same device must stay disabled after 3 failures"
+        );
+        assert!(
+            !gpui_kit::dmabuf_on_gpu(),
+            "second window must not flip global dmabuf_on_gpu back to true"
+        );
+    }
+
+    #[test]
+    fn gpu_dmabuf_vp9_imports_and_matches_cpu() {
+        let mut _guard = DmaBufTestGuard::acquire();
+        let Ok((ctx, _)) = gpui_wgpu::WgpuContext::new_headless() else {
+            return;
+        };
+        _guard.track_context(&ctx);
+        let atlas = WgpuAtlas::from_context(&ctx);
+        if !atlas.dmabuf_enabled() {
+            return;
+        }
+        calling::video_frame::set_window_takes_yuv(true);
+        calling::video_frame::set_window_takes_dmabuf(true);
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let mut imported = 0usize;
+        let mut compared = false;
+        let Some((decoder_impl, decode_time_s, frames_decoded, _)) =
+            rt.block_on(calling::video_frame::loopback_stream_surfaces(
+                "video/vp9",
+                1280,
+                720,
+                2560,
+                15,
+                |surface| {
+                    let VideoSurface::DmaBuf(dmabuf) = surface else {
+                        return;
+                    };
+                    imported += 1;
+                    let cpu_ref = (!compared).then(|| dmabuf.to_bgra());
+                    let image =
+                        render_surface(VideoSurface::DmaBuf(dmabuf)).expect("dmabuf RenderImage");
+                    let handle = image.dmabuf_image(0).expect("dmabuf handle");
+                    let key = AtlasKey::Image(RenderImageParams {
+                        image_id: image.id,
+                        frame_index: 0,
+                    });
+                    let tile = atlas
+                        .get_or_insert_dmabuf(key.clone(), handle)
+                        .expect("dmabuf insert")
+                        .expect("dmabuf tile");
+                    atlas.before_frame();
+                    if let Some(cpu_pic) = cpu_ref {
+                        let gpu_bgra = atlas.read_tile_bytes(tile);
+                        compare_bgra(
+                            &format!("vaapi_dmabuf_vp9_{}x{}", cpu_pic.width, cpu_pic.height),
+                            &gpu_bgra,
+                            &cpu_pic.bgra,
+                            2,
+                        );
+                        compared = true;
+                    }
+                    atlas.remove(&key);
+                    let _ = ctx.device.poll(wgpu::PollType::Poll);
+                },
+            ))
+        else {
+            return;
+        };
+        eprintln!(
+            "VA-API VP9 DMA-BUF loopback: decoder='{decoder_impl}' frames={frames_decoded} total_decode_time={decode_time_s:.4}s imported={imported}"
+        );
+        if !decoder_impl.contains("VAAPI") {
+            return;
+        }
+        let _ = ctx.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+        assert!(
+            imported >= 5,
+            "expected VA-API VP9 DMA-BUF frames, got {imported}"
+        );
+        assert!(compared);
+    }
+
+    #[test]
+    fn gpu_dmabuf_imports_same_render_image_into_two_atlases() {
+        let mut _guard = DmaBufTestGuard::acquire();
+        let Ok((ctx, _)) = gpui_wgpu::WgpuContext::new_headless() else {
+            return;
+        };
+        _guard.track_context(&ctx);
+        let atlas_main = WgpuAtlas::from_context(&ctx);
+        let atlas_popout = WgpuAtlas::from_context(&ctx);
+        if !atlas_main.dmabuf_enabled() {
+            return;
+        }
+        calling::video_frame::set_window_takes_yuv(true);
+        calling::video_frame::set_window_takes_dmabuf(true);
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let Some((surfaces, decoder_impl, _, _)) = rt.block_on(
+            calling::video_frame::loopback_decoded_surfaces("video/vp9", 640, 360, 640, 5),
+        ) else {
+            return;
+        };
+        if !decoder_impl.contains("VAAPI") {
+            return;
+        }
+        let Some(VideoSurface::DmaBuf(dmabuf)) = surfaces
+            .into_iter()
+            .find(|s| matches!(s, VideoSurface::DmaBuf(_)))
+        else {
+            panic!("expected VA-API DMA-BUF surface");
+        };
+
+        let image = render_surface(VideoSurface::DmaBuf(dmabuf)).expect("dmabuf RenderImage");
+        let handle = image.dmabuf_image(0).expect("dmabuf handle");
+        let key = AtlasKey::Image(RenderImageParams {
+            image_id: image.id,
+            frame_index: 0,
+        });
+        let tile_main = atlas_main
+            .get_or_insert_dmabuf(key.clone(), handle)
+            .expect("main atlas insert")
+            .expect("main atlas tile");
+        let tile_popout = atlas_popout
+            .get_or_insert_dmabuf(key.clone(), handle)
+            .expect("popout atlas insert")
+            .expect("popout atlas tile");
+        atlas_main.before_frame();
+        atlas_popout.before_frame();
+
+        let bytes_main = atlas_main.read_tile_bytes(tile_main);
+        let bytes_popout = atlas_popout.read_tile_bytes(tile_popout);
+        compare_bgra(
+            "dmabuf_two_windows_identical",
+            &bytes_main,
+            &bytes_popout,
+            0,
+        );
+
+        atlas_main.remove(&key);
+        atlas_popout.remove(&key);
+        let _ = ctx.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+    }
+
+    fn thread_cpu_time_ns() -> u64 {
+        std::fs::read_to_string("/proc/thread-self/schedstat")
+            .ok()
+            .and_then(|text| text.split_whitespace().next()?.parse::<u64>().ok())
+            .unwrap_or(0)
+    }
+
+    fn save_bgra_png(path: &std::path::Path, width: u32, height: u32, bgra: &[u8]) {
+        let mut rgba = bgra.to_vec();
+        for px in rgba.chunks_exact_mut(4) {
+            px.swap(0, 2);
+        }
+        let img = image::RgbaImage::from_raw(width, height, rgba).expect("rgba image");
+        img.save(path).expect("save comparison png");
+    }
+
+    /// Manual benchmark comparing CPU BGRA vs Step 1 (copy-back YUV upload) vs Step 2 (DMA-BUF
+    /// zero-copy) on real hardware at 1920x1080.
+    /// Run with:
+    /// `LK_ENABLE_VAAPI_H264_DEC=1 cargo test -p app -p app-call-model --release --lib bench_vaapi_dmabuf -- --ignored --nocapture --test-threads=1`
+    #[test]
+    #[ignore]
+    fn bench_vaapi_dmabuf_vs_copyback() {
+        let (ctx, _) = gpui_wgpu::WgpuContext::new_headless().expect("headless wgpu");
+        let atlas = WgpuAtlas::from_context(&ctx);
+        assert!(
+            atlas.dmabuf_enabled(),
+            "DMA-BUF must be enabled for benchmark"
+        );
+        let adapter_name = ctx.adapter.get_info().name;
+        eprintln!("=== 1080p30 Benchmark on {adapter_name} ===");
+
+        let save_dir = std::env::var_os("CALLING_BENCH_SAVE_DIR").map(std::path::PathBuf::from);
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+
+        for codec in ["video/h264", "video/vp9", "video/av1"] {
+            for (mode_label, yuv_mode, dmabuf_mode) in [
+                ("CPU_BGRA", false, false),
+                ("STEP1_COPYBACK_YUV", true, false),
+                ("STEP2_DMABUF", true, true),
+            ] {
+                calling::video_frame::set_window_takes_yuv(yuv_mode);
+                calling::video_frame::set_window_takes_dmabuf(dmabuf_mode);
+
+                let mut dmabuf_frames = 0usize;
+                let mut yuv_frames = 0usize;
+                let mut bgra_frames = 0usize;
+                let mut last_size = (0u32, 0u32);
+                let mut saved_pair = false;
+                let mut atlas_wall_ns = 0u128;
+                let mut atlas_thread_cpu_ns = 0u64;
+
+                let Some((decoder_impl, decode_time_s, frames_decoded, surface_cpu_s)) = rt
+                    .block_on(calling::video_frame::loopback_stream_surfaces(
+                        codec,
+                        1920,
+                        1080,
+                        2560,
+                        90,
+                        |surface| {
+                            let should_save = dmabuf_mode
+                                && !saved_pair
+                                && save_dir.is_some()
+                                && codec == "video/h264";
+                            let save_cpu_ref = if should_save {
+                                if let VideoSurface::DmaBuf(ref d) = surface {
+                                    Some(d.to_bgra())
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            };
+
+                            match &surface {
+                                VideoSurface::DmaBuf(d) => {
+                                    dmabuf_frames += 1;
+                                    last_size = (d.width, d.height);
+                                }
+                                VideoSurface::Yuv(y) => {
+                                    yuv_frames += 1;
+                                    last_size = (y.width, y.height);
+                                }
+                                VideoSurface::Bgra(b) => {
+                                    bgra_frames += 1;
+                                    last_size = (b.width, b.height);
+                                }
+                            }
+                            let t_wall = std::time::Instant::now();
+                            let t_cpu = thread_cpu_time_ns();
+                            let Some(image) = render_surface(surface) else {
+                                return;
+                            };
+                            let key = AtlasKey::Image(RenderImageParams {
+                                image_id: image.id,
+                                frame_index: 0,
+                            });
+                            let tile = if let Some(dmabuf) = image.dmabuf_image(0) {
+                                atlas
+                                    .get_or_insert_dmabuf(key.clone(), dmabuf)
+                                    .ok()
+                                    .flatten()
+                            } else if let Some(yuv) = image.yuv_image(0) {
+                                atlas.get_or_insert_yuv(key.clone(), yuv).ok().flatten()
+                            } else {
+                                atlas
+                                    .get_or_insert_with(key.clone(), &mut || {
+                                        let size = image.size(0);
+                                        Ok(Some((
+                                            size,
+                                            std::borrow::Cow::Borrowed(
+                                                image.as_bytes(0).unwrap_or(&[]),
+                                            ),
+                                        )))
+                                    })
+                                    .ok()
+                                    .flatten()
+                            };
+                            atlas.before_frame();
+                            if !should_save {
+                                atlas.remove(&key);
+                                let _ = ctx.device.poll(wgpu::PollType::Poll);
+                                atlas_wall_ns += t_wall.elapsed().as_nanos();
+                                atlas_thread_cpu_ns = atlas_thread_cpu_ns
+                                    .saturating_add(thread_cpu_time_ns().saturating_sub(t_cpu));
+                            } else {
+                                if let (Some(cpu_pic), Some(tile), Some(dir)) =
+                                    (save_cpu_ref, tile, save_dir.as_deref())
+                                {
+                                    let gpu_bgra = atlas.read_tile_bytes(tile);
+                                    compare_bgra(
+                                        "bench_h264_1080p_visual",
+                                        &gpu_bgra,
+                                        &cpu_pic.bgra,
+                                        2,
+                                    );
+                                    let _ = std::fs::create_dir_all(dir);
+                                    save_bgra_png(
+                                        &dir.join("h264_1080p_dmabuf_gpu.png"),
+                                        cpu_pic.width,
+                                        cpu_pic.height,
+                                        &gpu_bgra,
+                                    );
+                                    save_bgra_png(
+                                        &dir.join("h264_1080p_cpu_libyuv.png"),
+                                        cpu_pic.width,
+                                        cpu_pic.height,
+                                        &cpu_pic.bgra,
+                                    );
+                                    saved_pair = true;
+                                }
+                                atlas.remove(&key);
+                                let _ = ctx.device.poll(wgpu::PollType::Poll);
+                            }
+                        },
+                    ))
+                else {
+                    eprintln!("[{codec}] skipped (codec unavailable)");
+                    continue;
+                };
+                let _ = ctx.device.poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: None,
+                });
+                let total_frames = (dmabuf_frames + yuv_frames + bgra_frames).max(1) as f64;
+                let timed_frames = if saved_pair {
+                    (total_frames - 1.0).max(1.0)
+                } else {
+                    total_frames
+                };
+                let decode_ms = if frames_decoded > 0 {
+                    (decode_time_s * 1000.0) / frames_decoded as f64
+                } else {
+                    0.0
+                };
+                let surface_cpu_ms = (surface_cpu_s * 1000.0) / total_frames;
+                let atlas_wall_ms = (atlas_wall_ns as f64 / 1e6) / timed_frames;
+                let atlas_cpu_ms = (atlas_thread_cpu_ns as f64 / 1e6) / timed_frames;
+                let rx_total_ms = decode_ms + surface_cpu_ms + atlas_cpu_ms;
+                let rx_cpu_pct_30fps = rx_total_ms * 30.0 / 10.0;
+                eprintln!(
+                    "[{codec}] mode={mode_label:18} decoder='{decoder_impl}' size={}x{} frames={}(dma={},yuv={},bgra={}) decode={decode_ms:.3}ms/f surface_cpu={surface_cpu_ms:.3}ms/f atlas_wall={atlas_wall_ms:.3}ms/f atlas_cpu={atlas_cpu_ms:.3}ms/f | rx_total={rx_total_ms:.3}ms/f (~{rx_cpu_pct_30fps:.1}% of 1 core @30fps)",
+                    last_size.0,
+                    last_size.1,
+                    dmabuf_frames + yuv_frames + bgra_frames,
+                    dmabuf_frames,
+                    yuv_frames,
+                    bgra_frames,
+                );
             }
         }
     }

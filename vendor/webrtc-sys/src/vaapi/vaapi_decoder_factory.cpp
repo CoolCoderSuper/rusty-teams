@@ -5,6 +5,7 @@
 #include <unistd.h>
 #include <va/va.h>
 #include <va/va_drm.h>
+#include <va/va_drmcommon.h>
 
 #include <algorithm>
 #include <cstdlib>
@@ -17,6 +18,7 @@
 #include "absl/strings/match.h"
 #include "api/video_codecs/av1_profile.h"
 #include "api/video_codecs/h264_profile_level_id.h"
+#include "livekit/linux_dmabuf_video_frame_buffer.h"
 #include "livekit/vaapi_probe.h"
 #include "media/base/media_constants.h"
 #include "modules/video_coding/codecs/av1/av1_svc_config.h"
@@ -42,6 +44,7 @@ constexpr const char* kDrmRenderNodes[] = {
 struct VaapiDecodeProbeResult {
   bool supported = false;
   std::string drm_device_path;
+  bool dmabuf_export_supported = false;
   bool h264_constrained_baseline = false;
   bool h264_main = false;
   bool av1_profile0 = false;
@@ -61,9 +64,83 @@ bool IsVaapiDecodeDisabledByEnv() {
   return true;
 }
 
-bool IsVaapiH264EnabledByEnv() {
+bool IsVaapiH264DisabledByEnv() {
   const char* value = std::getenv(kEnableVaapiH264DecEnvVar);
-  return value && value[0] != '\0' && std::string_view(value) != "0";
+  return value && std::string_view(value) == "0";
+}
+
+// H.264 VA-API copy-back costs more CPU than software FFmpeg decoding, so
+// without zero-copy DMA-BUF H.264 stays opt-in via LK_ENABLE_VAAPI_H264_DEC=1.
+// When both the renderer can import DMA-BUFs and the decoder/driver can export
+// 2-plane NV12 DRM PRIME surfaces, H.264 VA-API is enabled automatically
+// unless explicitly disabled with LK_ENABLE_VAAPI_H264_DEC=0.
+bool IsVaapiH264Allowed(bool probe_can_export_dmabuf) {
+  const char* value = std::getenv(kEnableVaapiH264DecEnvVar);
+  if (value && value[0] != '\0') {
+    return std::string_view(value) != "0";
+  }
+  return probe_can_export_dmabuf && IsVaapiDmaBufDecodeEnabled() &&
+         VaapiFfmpegSupportsDmaBufExport(GetVaapiFfmpegApi());
+}
+
+// Verifies with a single 64x64 NV12 surface that this VA-API driver exports a
+// 2-plane NV12 DRM PRIME 2 surface usable by the zero-copy Vulkan path.
+bool ProbeVaapiDmaBufExport(VADisplay va_dpy) {
+  constexpr unsigned int kProbeSize = 64;
+  VASurfaceAttrib attrib = {};
+  attrib.type = VASurfaceAttribPixelFormat;
+  attrib.flags = VA_SURFACE_ATTRIB_SETTABLE;
+  attrib.value.type = VAGenericValueTypeInteger;
+  attrib.value.value.i = VA_FOURCC_NV12;
+
+  VASurfaceID surface = VA_INVALID_SURFACE;
+  if (vaCreateSurfaces(va_dpy, VA_RT_FORMAT_YUV420, kProbeSize, kProbeSize,
+                       &surface, 1, &attrib, 1) != VA_STATUS_SUCCESS ||
+      surface == VA_INVALID_SURFACE) {
+    return false;
+  }
+
+  VADRMPRIMESurfaceDescriptor prime = {};
+  for (auto& obj : prime.objects) {
+    obj.fd = -1;
+  }
+  const VAStatus st = vaExportSurfaceHandle(
+      va_dpy, surface, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
+      VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_COMPOSED_LAYERS, &prime);
+
+  bool ok = false;
+  if (st == VA_STATUS_SUCCESS) {
+    const uint32_t obj_count = prime.num_objects <= 4 ? prime.num_objects : 4;
+    if (prime.num_objects >= 1 && prime.num_objects <= 2 &&
+        prime.num_layers == 1 && prime.layers[0].num_planes == 2 &&
+        prime.layers[0].drm_format == livekit::kDrmFormatNv12 &&
+        prime.width >= kProbeSize && prime.height >= kProbeSize &&
+        (prime.width % 2) == 0 && (prime.height % 2) == 0 &&
+        prime.layers[0].pitch[0] >= kProbeSize &&
+        prime.layers[0].pitch[1] >= kProbeSize &&
+        prime.objects[0].drm_format_modifier != livekit::kDrmFormatModInvalid &&
+        (prime.num_objects == 1 ||
+         prime.objects[1].drm_format_modifier ==
+             prime.objects[0].drm_format_modifier)) {
+      ok = true;
+      for (uint32_t p = 0; p < 2; ++p) {
+        const uint32_t obj_idx = prime.layers[0].object_index[p];
+        if (obj_idx >= prime.num_objects || prime.objects[obj_idx].fd < 0) {
+          ok = false;
+          break;
+        }
+      }
+    }
+    for (uint32_t i = 0; i < obj_count; ++i) {
+      if (prime.objects[i].fd >= 0) {
+        close(prime.objects[i].fd);
+        prime.objects[i].fd = -1;
+      }
+    }
+  }
+
+  vaDestroySurfaces(va_dpy, &surface, 1);
+  return ok;
 }
 
 bool HasLibvaRuntime() {
@@ -114,20 +191,25 @@ VaapiDecodeProbeResult ProbeVaapiDecode() {
     return result;
   }
 
-  // H.264 VA-API copy-back currently costs more CPU than software decoding on
-  // fast CPUs until zero-copy DMA-BUF rendering lands, so keep H.264 opt-in
-  // via LK_ENABLE_VAAPI_H264_DEC=1 while enabling AV1 and VP9 by default.
-  const bool h264_opt_in = IsVaapiH264EnabledByEnv();
+  // Probe all three codecs once; H.264 exposure is gated dynamically at query
+  // / creation time by IsVaapiH264Allowed() (enabled automatically when
+  // zero-copy DMA-BUF rendering is active, or explicitly via
+  // LK_ENABLE_VAAPI_H264_DEC=1).
+  const bool h264_disabled_by_env = IsVaapiH264DisabledByEnv();
   const bool ffmpeg_h264 =
-      h264_opt_in && VaapiFfmpegSupportsCodec(ffmpeg, "h264");
+      !h264_disabled_by_env && VaapiFfmpegSupportsCodec(ffmpeg, "h264");
   const bool ffmpeg_av1 = VaapiFfmpegSupportsCodec(ffmpeg, "av1");
   const bool ffmpeg_vp9 = VaapiFfmpegSupportsCodec(ffmpeg, "vp9");
   if (!ffmpeg_h264 && !ffmpeg_av1 && !ffmpeg_vp9) {
     RTC_LOG(LS_INFO) << "VA-API decode unavailable: loaded libavcodec exposes "
-                        "no enabled VA-API decoder (av1/vp9"
-                     << (h264_opt_in ? "/h264)" : ")");
+                        "no supported VA-API decoder (av1/vp9"
+                     << (h264_disabled_by_env ? ")" : "/h264)");
     return result;
   }
+
+  VaapiDecodeProbeResult h264_only_fallback;
+  int h264_fallback_major = 0;
+  int h264_fallback_minor = 0;
 
   for (const char* path : kDrmRenderNodes) {
     if (!livekit_ffi::IsVaapiDrmNodeSafe(path)) {
@@ -176,13 +258,19 @@ VaapiDecodeProbeResult ProbeVaapiDecode() {
       }
     }
 
+    const bool has_h264 =
+        candidate.h264_constrained_baseline || candidate.h264_main;
+    const bool has_modern_codec =
+        candidate.av1_profile0 || candidate.vp9_profile0;
+    if ((has_h264 || has_modern_codec) &&
+        VaapiFfmpegSupportsDmaBufExport(ffmpeg)) {
+      candidate.dmabuf_export_supported = ProbeVaapiDmaBufExport(va_dpy);
+    }
+
     vaTerminate(va_dpy);
     close(fd);
 
-    const bool any_codec = candidate.h264_constrained_baseline ||
-                           candidate.h264_main || candidate.av1_profile0 ||
-                           candidate.vp9_profile0;
-    if (!any_codec) {
+    if (!has_h264 && !has_modern_codec) {
       continue;
     }
 
@@ -192,14 +280,34 @@ VaapiDecodeProbeResult ProbeVaapiDecode() {
 
     candidate.supported = true;
     candidate.drm_device_path = path;
+    if (!has_modern_codec) {
+      // Keep an H.264-only render node as a fallback while continuing to probe
+      // subsequent render nodes for AV1/VP9 support.
+      if (!h264_only_fallback.supported) {
+        h264_only_fallback = std::move(candidate);
+        h264_fallback_major = major_ver;
+        h264_fallback_minor = minor_ver;
+      }
+      continue;
+    }
+
     RTC_LOG(LS_INFO) << "VA-API hardware decoding supported on " << path
                      << " (VA-API " << major_ver << "." << minor_ver
-                     << ", h264="
-                     << (candidate.h264_constrained_baseline ||
-                         candidate.h264_main)
+                     << ", h264=" << has_h264
                      << ", av1=" << candidate.av1_profile0
-                     << ", vp9=" << candidate.vp9_profile0 << ")";
+                     << ", vp9=" << candidate.vp9_profile0
+                     << ", dmabuf_export=" << candidate.dmabuf_export_supported
+                     << ")";
     return candidate;
+  }
+
+  if (h264_only_fallback.supported) {
+    RTC_LOG(LS_INFO) << "VA-API hardware decoding supported on "
+                     << h264_only_fallback.drm_device_path << " (VA-API "
+                     << h264_fallback_major << "." << h264_fallback_minor
+                     << ", h264=1, av1=0, vp9=0, dmabuf_export="
+                     << h264_only_fallback.dmabuf_export_supported << ")";
+    return h264_only_fallback;
   }
 
   return result;
@@ -231,21 +339,22 @@ void VAAPIVideoDecoderFactory::EnsureInitialized() const {
     }
 
     drm_device_path_ = probe.drm_device_path;
+    dmabuf_export_supported_ = probe.dmabuf_export_supported;
 
     if (probe.h264_constrained_baseline) {
-      supported_formats_.push_back(CreateH264Format(
+      h264_formats_.push_back(CreateH264Format(
           H264Profile::kProfileBaseline, H264Level::kLevel3_1, "1"));
-      supported_formats_.push_back(CreateH264Format(
+      h264_formats_.push_back(CreateH264Format(
           H264Profile::kProfileBaseline, H264Level::kLevel3_1, "0"));
-      supported_formats_.push_back(CreateH264Format(
+      h264_formats_.push_back(CreateH264Format(
           H264Profile::kProfileConstrainedBaseline, H264Level::kLevel3_1, "1"));
-      supported_formats_.push_back(CreateH264Format(
+      h264_formats_.push_back(CreateH264Format(
           H264Profile::kProfileConstrainedBaseline, H264Level::kLevel3_1, "0"));
     }
     if (probe.h264_main) {
-      supported_formats_.push_back(CreateH264Format(
+      h264_formats_.push_back(CreateH264Format(
           H264Profile::kProfileMain, H264Level::kLevel3_1, "1"));
-      supported_formats_.push_back(CreateH264Format(
+      h264_formats_.push_back(CreateH264Format(
           H264Profile::kProfileMain, H264Level::kLevel3_1, "0"));
     }
     if (probe.av1_profile0) {
@@ -268,13 +377,38 @@ bool VAAPIVideoDecoderFactory::IsSupported() {
   if (IsVaapiDecodeDisabledByEnv()) {
     return false;
   }
-  return CachedProbe().supported;
+  const VaapiDecodeProbeResult& probe = CachedProbe();
+  if (!probe.supported) {
+    return false;
+  }
+  if (probe.av1_profile0 || probe.vp9_profile0) {
+    return true;
+  }
+  return IsVaapiH264Allowed(probe.dmabuf_export_supported) &&
+         (probe.h264_constrained_baseline || probe.h264_main);
+}
+
+bool VAAPIVideoDecoderFactory::AllowH264() const {
+  if (IsVaapiH264Allowed(dmabuf_export_supported_)) {
+    return true;
+  }
+  // When no built-in software H.264 decoder exists (e.g. prebuilt libwebrtc
+  // without FFmpeg H.264), once H.264 has been advertised in SDP keep creating
+  // VaapiVideoDecoderImpl even if DMA-BUF turns off mid-call so new streams
+  // decode via copy-back or internal system-FFmpeg fallback instead of failing.
+  return !allow_h264_sw_fallback_ &&
+         h264_ever_advertised_.load(std::memory_order_relaxed);
 }
 
 std::vector<SdpVideoFormat> VAAPIVideoDecoderFactory::GetSupportedFormats()
     const {
   EnsureInitialized();
-  return supported_formats_;
+  std::vector<SdpVideoFormat> formats = supported_formats_;
+  if (AllowH264() && !h264_formats_.empty()) {
+    h264_ever_advertised_.store(true, std::memory_order_relaxed);
+    formats.insert(formats.end(), h264_formats_.begin(), h264_formats_.end());
+  }
+  return formats;
 }
 
 bool VAAPIVideoDecoderFactory::MatchesSupportedFormat(
@@ -282,6 +416,13 @@ bool VAAPIVideoDecoderFactory::MatchesSupportedFormat(
   for (const auto& supported : supported_formats_) {
     if (supported.IsSameCodec(format)) {
       return true;
+    }
+  }
+  if (AllowH264()) {
+    for (const auto& supported : h264_formats_) {
+      if (supported.IsSameCodec(format)) {
+        return true;
+      }
     }
   }
   return false;

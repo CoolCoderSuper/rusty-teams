@@ -245,6 +245,10 @@ pub(crate) struct YuvConverter {
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     slots: Vec<YuvScratchSlot>,
+    #[cfg(target_os = "linux")]
+    dummy_r8_view: wgpu::TextureView,
+    #[cfg(target_os = "linux")]
+    dmabuf_uniforms: Vec<wgpu::Buffer>,
 }
 
 impl YuvConverter {
@@ -332,11 +336,33 @@ impl YuvConverter {
             mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             ..Default::default()
         });
+        #[cfg(target_os = "linux")]
+        let dummy_r8_view = {
+            let dummy = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("dmabuf_dummy_r8"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            dummy.create_view(&wgpu::TextureViewDescriptor::default())
+        };
         Self {
             pipeline,
             bind_group_layout,
             sampler,
             slots: Vec::new(),
+            #[cfg(target_os = "linux")]
+            dummy_r8_view,
+            #[cfg(target_os = "linux")]
+            dmabuf_uniforms: Vec::new(),
         }
     }
 
@@ -505,9 +531,120 @@ impl YuvConverter {
         pass.draw(0..3, 0..1);
     }
 
+    /// Samples an imported Linux NV12 DMA-BUF directly from VRAM into `target_bounds` of
+    /// `target_view` using the same WGSL color matrix and bilinear scaling as [`Self::encode_upload`].
+    #[cfg(target_os = "linux")]
+    pub(crate) fn encode_dmabuf_upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        uniform_slot: usize,
+        target_view: &wgpu::TextureView,
+        target_bounds: Bounds<DevicePixels>,
+        imported: &crate::dmabuf_upload::ImportedDmaBuf,
+    ) {
+        while self.dmabuf_uniforms.len() <= uniform_slot {
+            self.dmabuf_uniforms.push(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("dmabuf_yuv_params"),
+                size: std::mem::size_of::<YuvParams>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        let uniform_buf = &self.dmabuf_uniforms[uniform_slot];
+
+        let ty_w = imported.surface_width as f32;
+        let ty_h = imported.surface_height as f32;
+        let tc_w = imported.surface_width.div_ceil(2) as f32;
+        let tc_h = imported.surface_height.div_ceil(2) as f32;
+        let cw = imported.src_width.div_ceil(2) as f32;
+        let ch = imported.src_height.div_ceil(2) as f32;
+        let params = YuvParams {
+            uv_scale_y: [imported.src_width as f32 / ty_w, imported.src_height as f32 / ty_h],
+            uv_min_y: [0.5 / ty_w, 0.5 / ty_h],
+            uv_max_y: [
+                (imported.src_width as f32 - 0.5) / ty_w,
+                (imported.src_height as f32 - 0.5) / ty_h,
+            ],
+            uv_scale_c: [cw / tc_w, ch / tc_h],
+            uv_min_c: [0.5 / tc_w, 0.5 / tc_h],
+            uv_max_c: [(cw - 0.5) / tc_w, (ch - 0.5) / tc_h],
+            is_nv12: 1,
+            color_space: match imported.color_space {
+                YuvColorSpace::Bt601Limited => 0,
+                YuvColorSpace::Bt709Limited => 1,
+                YuvColorSpace::Bt601Full => 2,
+                YuvColorSpace::Bt709Full => 3,
+            },
+            flip_x: u32::from(imported.flip_horizontal),
+            _pad: 0,
+        };
+        queue.write_buffer(uniform_buf, 0, bytemuck::bytes_of(&params));
+
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("dmabuf_upload_bind_group"),
+            layout: &self.bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&imported.y_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&self.dummy_r8_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&self.dummy_r8_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&imported.uv_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+
+        let x = target_bounds.origin.x.0 as u32;
+        let y = target_bounds.origin.y.0 as u32;
+        let w = target_bounds.size.width.0 as u32;
+        let h = target_bounds.size.height.0 as u32;
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("dmabuf_to_atlas_pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            ..Default::default()
+        });
+        pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0.0, 1.0);
+        pass.set_scissor_rect(x, y, w, h);
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &bind_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
     pub(crate) fn trim_excess_slots(&mut self) {
         if self.slots.len() > MAX_RETAINED_SLOTS {
             self.slots.truncate(MAX_RETAINED_SLOTS);
+        }
+        #[cfg(target_os = "linux")]
+        if self.dmabuf_uniforms.len() > MAX_RETAINED_SLOTS {
+            self.dmabuf_uniforms.truncate(MAX_RETAINED_SLOTS);
         }
     }
 }

@@ -14,6 +14,10 @@ use crate::control::CallUpdate;
 /// instead of publishing raw YUV planes for GPU conversion in the renderer.
 pub const GPU_VIDEO_ENV: &str = "CALLING_GPU_VIDEO";
 
+/// Environment killswitch: `CALLING_DMABUF_VIDEO=0` disables zero-copy VA-API DMA-BUF decode
+/// export and falls back to the GPU YUV upload path.
+pub const DMABUF_VIDEO_ENV: &str = "CALLING_DMABUF_VIDEO";
+
 fn parse_gpu_video_env(value: Option<&str>) -> bool {
     value != Some("0")
 }
@@ -22,8 +26,22 @@ fn parse_gpu_video_env(value: Option<&str>) -> bool {
 /// here: without a graphics card that is the cheaper way.
 static WINDOW_TAKES_YUV: AtomicBool = AtomicBool::new(false);
 
+/// Whether the window imports Linux NV12 DMA-BUF surfaces directly into Vulkan.
+static WINDOW_TAKES_DMABUF: AtomicBool = AtomicBool::new(false);
+
 pub fn set_window_takes_yuv(takes: bool) {
     WINDOW_TAKES_YUV.store(takes, Ordering::Relaxed);
+    sync_vaapi_dmabuf_decode();
+}
+
+pub fn set_window_takes_dmabuf(takes: bool) {
+    WINDOW_TAKES_DMABUF.store(takes, Ordering::Relaxed);
+    sync_vaapi_dmabuf_decode();
+}
+
+fn sync_vaapi_dmabuf_decode() {
+    #[cfg(target_os = "linux")]
+    libwebrtc::video_frame::native::set_vaapi_dmabuf_decode_enabled(dmabuf_video_enabled());
 }
 
 pub fn gpu_video_enabled() -> bool {
@@ -33,6 +51,23 @@ pub fn gpu_video_enabled() -> bool {
             let value = std::env::var(GPU_VIDEO_ENV).ok();
             parse_gpu_video_env(value.as_deref())
         })
+}
+
+pub fn dmabuf_video_enabled() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        static ALLOWED: OnceLock<bool> = OnceLock::new();
+        gpu_video_enabled()
+            && WINDOW_TAKES_DMABUF.load(Ordering::Relaxed)
+            && *ALLOWED.get_or_init(|| {
+                let value = std::env::var(DMABUF_VIDEO_ENV).ok();
+                parse_gpu_video_env(value.as_deref())
+            })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
 }
 
 pub const PERSON_FPS: u32 = 30;
@@ -241,11 +276,103 @@ impl YuvPicture {
     }
 }
 
-/// Frame carried through [`VideoHub`]: either CPU-converted BGRA or raw YUV for GPU conversion.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Owned Linux DMA-BUF object carrying an `F_DUPFD_CLOEXEC` fd and allocation size.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub struct DmaBufObject {
+    pub fd: std::os::fd::OwnedFd,
+    pub size: u32,
+}
+
+/// Plane layout for an exported Linux DMA-BUF NV12 surface.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DmaBufPlane {
+    pub object_index: u32,
+    pub offset: u32,
+    pub stride: u32,
+}
+
+/// DRM FourCC for NV12 (`'N' | 'V'<<8 | '1'<<16 | '2'<<24`).
+#[cfg(target_os = "linux")]
+pub const DRM_FORMAT_NV12: u32 = u32::from_le_bytes(*b"NV12");
+
+/// Zero-copy Linux NV12 DMA-BUF video frame exported from VA-API hardware decoding.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub struct DmaBufPicture {
+    pub surface_width: u32,
+    pub surface_height: u32,
+    pub src_width: u32,
+    pub src_height: u32,
+    pub width: u32,
+    pub height: u32,
+    pub drm_fourcc: u32,
+    pub drm_modifier: u64,
+    pub planes: [DmaBufPlane; 2],
+    pub flip_horizontal: bool,
+    pub objects: Vec<DmaBufObject>,
+    pub buffer: Arc<BoxVideoBuffer>,
+}
+
+#[cfg(target_os = "linux")]
+impl DmaBufPicture {
+    /// Converts this DMA-BUF frame to BGRA on the CPU via the underlying buffer's `to_i420()`
+    /// fallback (used if Vulkan refuses the modifier or in CPU-only consumers/tests).
+    pub fn to_bgra(&self) -> VideoPicture {
+        bgra_from_dmabuf_buffer(
+            &self.buffer,
+            self.src_width,
+            self.src_height,
+            self.width,
+            self.height,
+            self.flip_horizontal,
+        )
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn bgra_from_dmabuf_buffer(
+    buffer: &BoxVideoBuffer,
+    src_width: u32,
+    src_height: u32,
+    width: u32,
+    height: u32,
+    flip_horizontal: bool,
+) -> VideoPicture {
+    let Some(native) = buffer.as_native() else {
+        return VideoPicture {
+            width: 0,
+            height: 0,
+            bgra: Vec::new(),
+        };
+    };
+    let Some(i420) = native.try_to_i420() else {
+        return VideoPicture {
+            width: 0,
+            height: 0,
+            bgra: Vec::new(),
+        };
+    };
+    let mut picture = if (width, height) != (src_width, src_height) {
+        let scaled = i420.scale(width as i32, height as i32);
+        bgra_from_buffer(&scaled)
+    } else {
+        bgra_from_buffer(&i420)
+    };
+    if flip_horizontal {
+        picture.flip_horizontally();
+    }
+    picture
+}
+
+/// Frame carried through [`VideoHub`]: CPU BGRA, raw YUV for GPU conversion, or Linux DMA-BUF.
+#[derive(Debug)]
 pub enum VideoSurface {
     Bgra(VideoPicture),
     Yuv(YuvPicture),
+    #[cfg(target_os = "linux")]
+    DmaBuf(DmaBufPicture),
 }
 
 impl VideoSurface {
@@ -253,6 +380,8 @@ impl VideoSurface {
         match self {
             VideoSurface::Bgra(picture) => picture,
             VideoSurface::Yuv(yuv) => yuv.to_bgra(),
+            #[cfg(target_os = "linux")]
+            VideoSurface::DmaBuf(dmabuf) => dmabuf.to_bgra(),
         }
     }
 
@@ -260,6 +389,8 @@ impl VideoSurface {
         match self {
             VideoSurface::Bgra(picture) => picture.clone(),
             VideoSurface::Yuv(yuv) => yuv.to_bgra(),
+            #[cfg(target_os = "linux")]
+            VideoSurface::DmaBuf(dmabuf) => dmabuf.to_bgra(),
         }
     }
 }
@@ -419,6 +550,8 @@ impl VideoHub {
                 let picture = match Arc::try_unwrap(surface) {
                     Ok(VideoSurface::Bgra(picture)) => Arc::new(picture),
                     Ok(VideoSurface::Yuv(yuv)) => Arc::new(yuv.to_bgra()),
+                    #[cfg(target_os = "linux")]
+                    Ok(VideoSurface::DmaBuf(dmabuf)) => Arc::new(dmabuf.to_bgra()),
                     Err(shared) => Arc::new(shared.to_bgra()),
                 };
                 (key, picture)
@@ -538,6 +671,64 @@ pub fn surface_from_frame(frame: BoxVideoFrame, max_width: u32) -> Option<VideoS
     let buffer: BoxVideoBuffer = frame.buffer;
     let (width, height) = (buffer.width(), buffer.height());
     let (target_width, target_height) = target_dimensions(width, height, max_width)?;
+    #[cfg(target_os = "linux")]
+    if dmabuf_video_enabled()
+        && let Some(native) = buffer.as_native()
+        && let Some(exported) = native.export_linux_dmabuf()
+        && exported.drm_fourcc == DRM_FORMAT_NV12
+        && exported.planes.len() == 2
+        && !exported.objects.is_empty()
+        && exported.objects.len() <= 2
+        && exported.width >= 2
+        && exported.height >= 2
+        && exported.surface_width >= exported.width
+        && exported.surface_height >= exported.height
+        && exported.surface_width.is_multiple_of(2)
+        && exported.surface_height.is_multiple_of(2)
+        && exported.planes[0].stride >= exported.width
+        && exported.planes[1].stride >= exported.width.div_ceil(2).saturating_mul(2)
+        && exported.planes.iter().all(|plane| {
+            exported
+                .objects
+                .get(plane.object_index as usize)
+                .is_some_and(|obj| obj.size > 0)
+        })
+    {
+        let objects = exported
+            .objects
+            .into_iter()
+            .map(|obj| DmaBufObject {
+                fd: obj.fd,
+                size: obj.size,
+            })
+            .collect();
+        let planes = [
+            DmaBufPlane {
+                object_index: exported.planes[0].object_index,
+                offset: exported.planes[0].offset,
+                stride: exported.planes[0].stride,
+            },
+            DmaBufPlane {
+                object_index: exported.planes[1].object_index,
+                offset: exported.planes[1].offset,
+                stride: exported.planes[1].stride,
+            },
+        ];
+        return Some(VideoSurface::DmaBuf(DmaBufPicture {
+            surface_width: exported.surface_width,
+            surface_height: exported.surface_height,
+            src_width: exported.width,
+            src_height: exported.height,
+            width: target_width,
+            height: target_height,
+            drm_fourcc: exported.drm_fourcc,
+            drm_modifier: exported.drm_modifier,
+            planes,
+            flip_horizontal: false,
+            objects,
+            buffer: Arc::new(buffer),
+        }));
+    }
     if let Some(nv12) = buffer.as_nv12() {
         return Some(VideoSurface::Yuv(yuv_from_nv12(
             nv12,
@@ -554,7 +745,11 @@ pub fn surface_from_frame(frame: BoxVideoFrame, max_width: u32) -> Option<VideoS
             false,
         )));
     }
-    let i420 = buffer.to_i420();
+    let i420 = if let Some(native) = buffer.as_native() {
+        native.try_to_i420()?
+    } else {
+        buffer.to_i420()
+    };
     Some(VideoSurface::Yuv(yuv_from_i420(
         &i420,
         target_width,
@@ -607,7 +802,12 @@ pub fn picture_from_frame(frame: BoxVideoFrame, max_width: u32) -> Option<VideoP
             bgra_from_buffer(i420)
         });
     }
-    picture_from_i420(buffer.to_i420(), max_width)
+    let i420 = if let Some(native) = buffer.as_native() {
+        native.try_to_i420()?
+    } else {
+        buffer.to_i420()
+    };
+    picture_from_i420(i420, max_width)
 }
 
 pub fn picture_from_i420(i420: I420Buffer, max_width: u32) -> Option<VideoPicture> {
@@ -651,6 +851,231 @@ fn bgra_from_buffer(buffer: &impl VideoBuffer) -> VideoPicture {
         height,
         bgra,
     }
+}
+
+/// Test-only helper: runs an in-process WebRTC loopback using the given codec (`"video/h264"`,
+/// `"video/vp9"`, `"video/av1"`) at `width x height` and invokes `on_surface` for each decoded
+/// [`VideoSurface`] as it arrives (mirroring real app streaming so VA-API surfaces are recycled
+/// promptly). Returns `(decoder_implementation, total_decode_time_s, frames_decoded, surface_cpu_s)`.
+#[cfg(all(target_os = "linux", feature = "test-support"))]
+pub async fn loopback_stream_surfaces(
+    mime: &str,
+    width: u32,
+    height: u32,
+    max_width: u32,
+    count: usize,
+    mut on_surface: impl FnMut(VideoSurface),
+) -> Option<(String, f64, u64, f64)> {
+    use futures_util::StreamExt;
+    use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
+    use libwebrtc::prelude::*;
+    use libwebrtc::rtp_parameters::DegradationPreference;
+    use libwebrtc::rtp_transceiver::{RtpTransceiverDirection, RtpTransceiverInit};
+    use libwebrtc::stats::RtcStats;
+    use libwebrtc::video_source::VideoResolution;
+    use libwebrtc::video_source::native::NativeVideoSource;
+    use libwebrtc::video_stream::native::NativeVideoStream;
+    use tokio::sync::mpsc;
+    use tokio::time::{MissedTickBehavior, timeout};
+
+    let factory = crate::devices::shared_factory();
+    let sender = factory
+        .create_peer_connection(RtcConfiguration::default())
+        .ok()?;
+    let receiver = factory
+        .create_peer_connection(RtcConfiguration::default())
+        .ok()?;
+
+    let (to_receiver, mut for_receiver) = mpsc::unbounded_channel::<IceCandidate>();
+    let (to_sender, mut for_sender) = mpsc::unbounded_channel::<IceCandidate>();
+    sender.on_ice_candidate(Some(Box::new(move |candidate| {
+        let _ = to_receiver.send(candidate);
+    })));
+    receiver.on_ice_candidate(Some(Box::new(move |candidate| {
+        let _ = to_sender.send(candidate);
+    })));
+    let (track_sender, mut tracks) = mpsc::unbounded_channel::<RtcVideoTrack>();
+    receiver.on_track(Some(Box::new(move |event| {
+        if let MediaStreamTrack::Video(track) = event.track {
+            let _ = track_sender.send(track);
+        }
+    })));
+
+    let source = NativeVideoSource::new(VideoResolution { width, height }, true);
+    let track = factory.create_video_track("dmabuf-test", source.clone());
+    let transceiver = sender
+        .add_transceiver(
+            MediaStreamTrack::Video(track),
+            RtpTransceiverInit {
+                direction: RtpTransceiverDirection::SendOnly,
+                stream_ids: vec!["dmabuf-test".into()],
+                send_encodings: Vec::new(),
+            },
+        )
+        .ok()?;
+    let preferred: Vec<RtpCodecCapability> = factory
+        .get_rtp_sender_capabilities(MediaType::Video)
+        .codecs
+        .into_iter()
+        .filter(|codec| {
+            codec.mime_type.eq_ignore_ascii_case(mime)
+                || codec.mime_type.eq_ignore_ascii_case("video/rtx")
+        })
+        .collect();
+    if !preferred
+        .iter()
+        .any(|codec| codec.mime_type.eq_ignore_ascii_case(mime))
+    {
+        return None;
+    }
+    transceiver.set_codec_preferences(preferred).ok()?;
+
+    let mut sink = crate::video_send::LocalSink::new(source, None);
+    let feeder = tokio::spawn(async move {
+        let mut tick = 0u32;
+        let mut interval = tokio::time::interval(Duration::from_millis(33));
+        interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            let mut i420 = I420Buffer::new(width, height);
+            let (y_stride, u_stride, v_stride) = i420.strides();
+            let (y, u, v) = i420.data_mut();
+            let box_x = ((tick as usize * 17) % (width as usize - 160)).min(width as usize - 160);
+            let box_y = ((tick as usize * 11) % (height as usize - 160)).min(height as usize - 160);
+            for row in 0..height as usize {
+                let row_off = row * y_stride as usize;
+                for col in 0..width as usize {
+                    let in_box =
+                        row >= box_y && row < box_y + 160 && col >= box_x && col < box_x + 160;
+                    // Distinct bottom-band pattern to catch any 1080/1088 macroblock padding bleed.
+                    y[row_off + col] = if in_box {
+                        220
+                    } else if row >= height as usize - 32 {
+                        180
+                    } else {
+                        32 + ((col * 160) / width as usize) as u8
+                    };
+                }
+            }
+            let cw = width.div_ceil(2) as usize;
+            let ch = height.div_ceil(2) as usize;
+            for row in 0..ch {
+                let u_off = row * u_stride as usize;
+                let v_off = row * v_stride as usize;
+                for col in 0..cw {
+                    u[u_off + col] = 64 + ((col * 128) / cw) as u8;
+                    v[v_off + col] = 64 + ((row * 128) / ch) as u8;
+                }
+            }
+            sink.push(i420);
+            tick = tick.wrapping_add(1);
+        }
+    });
+
+    let offer = sender.create_offer(OfferOptions::default()).await.ok()?;
+    sender.set_local_description(offer.clone()).await.ok()?;
+    receiver.set_remote_description(offer).await.ok()?;
+    let answer = receiver
+        .create_answer(AnswerOptions::default())
+        .await
+        .ok()?;
+    receiver.set_local_description(answer.clone()).await.ok()?;
+    sender.set_remote_description(answer).await.ok()?;
+
+    // Keep full requested resolution (e.g. 1920x1080) instead of GCC ramping up from 480x268.
+    let rtp_sender = transceiver.sender();
+    let mut params = rtp_sender.parameters();
+    params.set_degradation_preference(DegradationPreference::MaintainResolution);
+    for encoding in &mut params.encodings {
+        encoding.max_framerate = Some(30.0);
+        encoding.max_bitrate = Some(6_000_000);
+    }
+    let _ = rtp_sender.set_parameters(params);
+
+    let sender_relay = sender.clone();
+    let receiver_relay = receiver.clone();
+    let relay = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                Some(candidate) = for_receiver.recv() => { let _ = receiver_relay.add_ice_candidate(candidate).await; }
+                Some(candidate) = for_sender.recv() => { let _ = sender_relay.add_ice_candidate(candidate).await; }
+                else => break,
+            }
+        }
+    });
+
+    let remote_track = timeout(Duration::from_secs(15), tracks.recv())
+        .await
+        .ok()??;
+    fn current_thread_cpu_ns() -> u64 {
+        std::fs::read_to_string("/proc/thread-self/schedstat")
+            .ok()
+            .and_then(|s| s.split_whitespace().next()?.parse::<u64>().ok())
+            .unwrap_or(0)
+    }
+
+    let mut stream = NativeVideoStream::new(remote_track);
+    let mut delivered = 0usize;
+    let mut surface_cpu_ns = 0u64;
+    let collect = async {
+        while delivered < count {
+            let Some(frame) = stream.next().await else {
+                break;
+            };
+            let t0 = current_thread_cpu_ns();
+            let surface = surface_from_frame(frame, max_width);
+            surface_cpu_ns =
+                surface_cpu_ns.saturating_add(current_thread_cpu_ns().saturating_sub(t0));
+            if let Some(surface) = surface {
+                on_surface(surface);
+                delivered += 1;
+            }
+        }
+    };
+    let _ = timeout(Duration::from_secs(25), collect).await;
+
+    let mut decoder_impl = String::new();
+    let mut total_decode_time = 0.0;
+    let mut frames_decoded = 0u64;
+    if let Ok(stats) = receiver.get_stats().await {
+        for stat in stats {
+            if let RtcStats::InboundRtp(rtp) = stat
+                && rtp.stream.kind == "video"
+            {
+                decoder_impl = rtp.inbound.decoder_implementation.clone();
+                total_decode_time = rtp.inbound.total_decode_time;
+                frames_decoded = rtp.inbound.frames_decoded as u64;
+            }
+        }
+    }
+
+    feeder.abort();
+    relay.abort();
+    let _ = feeder.await;
+    let _ = relay.await;
+    sender.close();
+    receiver.close();
+    Some((
+        decoder_impl,
+        total_decode_time,
+        frames_decoded,
+        surface_cpu_ns as f64 / 1e9,
+    ))
+}
+
+#[cfg(all(target_os = "linux", feature = "test-support"))]
+pub async fn loopback_decoded_surfaces(
+    mime: &str,
+    width: u32,
+    height: u32,
+    max_width: u32,
+    count: usize,
+) -> Option<(Vec<VideoSurface>, String, f64, u64)> {
+    let mut surfaces = Vec::with_capacity(count);
+    let (decoder_impl, total_decode_time, frames_decoded, _) =
+        loopback_stream_surfaces(mime, width, height, max_width, count, |s| surfaces.push(s))
+            .await?;
+    Some((surfaces, decoder_impl, total_decode_time, frames_decoded))
 }
 
 #[cfg(test)]
@@ -986,6 +1411,8 @@ mod tests {
                     assert_eq!((yuv.width, yuv.height), (16, 12));
                 }
                 VideoSurface::Bgra(_) => panic!("expected Yuv surface on Linux"),
+                #[cfg(target_os = "linux")]
+                VideoSurface::DmaBuf(_) => panic!("expected Yuv surface for NV12Buffer"),
             }
         }
         let bgra = surface.into_bgra();

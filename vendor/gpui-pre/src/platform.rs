@@ -35,6 +35,8 @@ pub(crate) type PlatformScreenCaptureFrame = ();
 pub(crate) type PlatformScreenCaptureFrame =
     objc2_core_foundation::CFRetained<objc2_core_video::CVImageBuffer>;
 
+#[cfg(target_os = "linux")]
+use crate::DmaBufImage;
 use crate::{
     Action, AnyWindowHandle, App, AsyncWindowContext, BackgroundExecutor, Bounds,
     DEFAULT_WINDOW_SIZE, DevicePixels, DispatchEventResult, Edges, ExternalDragPayload, Font,
@@ -1719,6 +1721,17 @@ pub trait PlatformAtlas {
     fn get_or_insert_yuv(&self, _key: AtlasKey, _yuv: &YuvImage) -> Result<Option<AtlasTile>> {
         Ok(None)
     }
+    /// Import a Linux DMA-BUF NV12 surface directly on the GPU into an atlas tile without CPU
+    /// pixel readback. Returns `Ok(None)` when unsupported or if import fails, in which case
+    /// callers fall back to `get_or_insert_with` using the buffer's CPU fallback.
+    #[cfg(target_os = "linux")]
+    fn get_or_insert_dmabuf(
+        &self,
+        _key: AtlasKey,
+        _dmabuf: &DmaBufImage,
+    ) -> Result<Option<AtlasTile>> {
+        Ok(None)
+    }
     fn remove(&self, key: &AtlasKey);
 
     #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
@@ -1740,6 +1753,15 @@ pub trait AtlasBackend {
         &mut self,
         _kind: AtlasTextureKind,
         _yuv: &YuvImage,
+    ) -> Result<Option<AtlasTile>> {
+        Ok(None)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn insert_dmabuf(
+        &mut self,
+        _kind: AtlasTextureKind,
+        _dmabuf: &DmaBufImage,
     ) -> Result<Option<AtlasTile>> {
         Ok(None)
     }
@@ -1809,6 +1831,28 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
             Entry::Vacant(entry) => {
                 profiling::scope!("new yuv tile");
                 let Some(tile) = self.backend.insert_yuv(entry.key().texture_kind(), yuv)? else {
+                    return Ok(None);
+                };
+                entry.insert(tile);
+                Ok(Some(tile))
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn get_or_insert_dmabuf(
+        &mut self,
+        key: AtlasKey,
+        dmabuf: &DmaBufImage,
+    ) -> Result<Option<AtlasTile>> {
+        match self.tiles_by_key.entry(key) {
+            Entry::Occupied(entry) => Ok(Some(*entry.get())),
+            Entry::Vacant(entry) => {
+                profiling::scope!("new dmabuf tile");
+                let Some(tile) = self
+                    .backend
+                    .insert_dmabuf(entry.key().texture_kind(), dmabuf)?
+                else {
                     return Ok(None);
                 };
                 entry.insert(tile);

@@ -107,6 +107,22 @@ pub mod ffi {
     }
 
     #[derive(Debug, Clone)]
+    pub struct LinuxDmaBufExport {
+        pub valid: bool,
+        pub surface_width: u32,
+        pub surface_height: u32,
+        pub width: u32,
+        pub height: u32,
+        pub drm_fourcc: u32,
+        pub drm_modifier: u64,
+        pub object_fds: Vec<i32>,
+        pub object_sizes: Vec<u32>,
+        pub plane_object_indices: Vec<u32>,
+        pub plane_offsets: Vec<u32>,
+        pub plane_strides: Vec<u32>,
+    }
+
+    #[derive(Debug, Clone)]
     pub struct FormatModifierSet {
         pub drm_fourcc: u32,
         pub modifiers: Vec<u64>,
@@ -138,6 +154,9 @@ pub mod ffi {
 
         fn is_vaapi_dmabuf_encoder_active() -> bool;
         fn is_pipewire_runtime_available() -> bool;
+        fn set_vaapi_dmabuf_decode_enabled(enabled: bool);
+        fn is_vaapi_dmabuf_decode_enabled() -> bool;
+        fn export_linux_dmabuf(buffer: &VideoFrameBuffer) -> LinuxDmaBufExport;
         fn probe_vaapi_dmabuf_modifiers(drm_fourcc: u32) -> Vec<u64>;
         fn filter_vaapi_dmabuf_modifiers(drm_fourcc: u32, candidates: &[u64]) -> Vec<u64>;
 
