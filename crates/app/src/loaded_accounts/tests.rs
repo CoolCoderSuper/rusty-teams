@@ -113,6 +113,27 @@ fn a_chat_only_another_account_has_opens_there(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_chat_window_stays_open_when_the_window_goes_to_another_account(cx: &mut TestAppContext) {
+    let (accounts, first, second) = two_accounts(cx);
+    cx.update(|cx| {
+        install_globals(&first, UserInput::new(), cx);
+        show_account(&second, cx);
+        let target = crate::views::app_hooks::PopOutTarget {
+            conversation_id: "demo-chat-priya".to_owned(),
+            thread_root: None,
+        };
+        crate::views::app_hooks::pop_out(&second, &target, cx);
+    });
+    cx.run_until_parked();
+    let windows = cx.windows();
+    assert_eq!(windows.len(), 1);
+    cx.update(|cx| show_account(&first, cx));
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(accounts.read(cx).shown(cx), first));
+    assert_eq!(cx.windows(), windows);
+}
+
+#[gpui_kit::test]
 fn one_account_has_the_call_and_another_one_can_take_over(cx: &mut TestAppContext) {
     let (_accounts, first, second) = two_accounts(cx);
     let mut control = start_call(&second, cx);

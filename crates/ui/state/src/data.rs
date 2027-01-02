@@ -345,6 +345,14 @@ impl Directory {
         self.images_requested.remove(key);
     }
 
+    /// Failed pictures may be asked for again at once. Returns those that still miss.
+    pub fn retry_failed_images(&mut self) -> Vec<String> {
+        let failed = std::mem::take(&mut self.images_failed).into_keys();
+        failed
+            .filter(|key| !self.images.contains_key(key))
+            .collect()
+    }
+
     /// Whether a toast may fetch `key` on its own: only when nobody has it, fetches it or is waiting
     /// out a failure, so the quiet fetch never joins, and never shares the outcome of, a chat's.
     pub fn start_quiet_image(&mut self, key: &str) -> bool {

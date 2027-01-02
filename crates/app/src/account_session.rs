@@ -320,13 +320,6 @@ impl AccountSession {
         self.events = Some(receiver);
     }
 
-    /// Names the account to the first page of a personal start (ADR 0031).
-    #[cfg(windows)]
-    fn login_hint(&self) -> Arc<dyn Fn() -> Option<String> + Send + Sync> {
-        let (store, context) = (self.store.clone(), self.account_context.clone());
-        Arc::new(move || state::personal_sync::login_hint(&store, &context))
-    }
-
     #[cfg(windows)]
     fn transport(&mut self, arguments: &Arguments) -> Arc<dyn session::Transport> {
         if arguments.chrome_approval {
@@ -432,10 +425,10 @@ impl AccountSession {
     }
 
     /// Names the account to the first page, as for a browser.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     fn login_hint(&self) -> Arc<dyn Fn() -> Option<String> + Send + Sync> {
         let in_guest_org = self.orgs.active_guest().is_some();
-        crate::linux_browser::start_hint(
+        crate::sign_in_hint::start_hint(
             &self.account,
             self.context,
             self.store.clone(),

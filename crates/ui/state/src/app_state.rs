@@ -2353,7 +2353,7 @@ impl AppState {
                                 .unwrap_or_default();
                             // The failure can carry the whole address of a shared file.
                             let reason = failure.split(" (http").next().unwrap_or_default();
-                            log.record_debug(format!("image from {host} not loaded: {reason}"));
+                            log.record(format!("image from {host} not loaded: {reason}"));
                             this.update(cx, |state, cx| {
                                 state.directory.mark_image_failed(&image.url);
                                 // Redraw the failed-image placeholder.
@@ -2361,6 +2361,9 @@ impl AppState {
                                 state.changed(cx);
                             })
                             .ok();
+                        } else {
+                            this.update(cx, |state, cx| state.take_saved_image(&image, cx))
+                                .ok();
                         }
                     })
                     .detach();
@@ -2369,6 +2372,20 @@ impl AppState {
         }
         if changed {
             cx.emit(AppEvent::Images(wanted));
+            cx.notify();
+        }
+    }
+
+    /// The engine's event about a saved picture can get lost when many come at once, and the
+    /// picture would say "Loading image" for good.
+    fn take_saved_image(&mut self, image: &ImageRef, cx: &mut Context<Self>) {
+        if self.directory.image(&image.url).is_some() {
+            return;
+        }
+        let engine = self.engine.as_ref();
+        if let Some(path) = engine.and_then(|engine| engine.image_path(image)) {
+            self.directory.set_image(&image.url, &path);
+            cx.emit(AppEvent::Images(vec![image.url.clone()]));
             cx.notify();
         }
     }
@@ -4092,6 +4109,11 @@ impl AppState {
                     // A read mark is only sent while online; the conversation view reads the
                     // open conversation again on a sidebar event.
                     self.work_read_marks.connection_back();
+                    // A chat opened before the sign-in was ready asked for its pictures in vain.
+                    let failed = self.directory.retry_failed_images();
+                    if !failed.is_empty() {
+                        cx.emit(AppEvent::Images(failed));
+                    }
                     if std::mem::take(&mut self.account_settings_failed) {
                         self.refresh_account_settings(cx);
                     }
@@ -5961,6 +5983,47 @@ mod tests {
             assert!(state.directory.image(missing).is_none());
             assert!(!state.directory.images_requested.contains(missing));
             assert!(!state.directory.image_in_cooldown(missing));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn going_online_asks_again_for_pictures_that_failed(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let url = "https://example.test/photo.png";
+        let app = before_the_engine_with_saved(folder.path(), url, cx);
+        let redrawn = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = redrawn.clone();
+        cx.update(|cx| {
+            cx.subscribe(&app, move |_, event: &AppEvent, _| {
+                if let AppEvent::Images(urls) = event {
+                    heard.borrow_mut().extend(urls.iter().cloned());
+                }
+            })
+            .detach()
+        });
+        app.update(cx, |state, cx| {
+            state.directory.mark_image_failed(url);
+            state.connection = ConnectionState::Connecting;
+            state.apply(BackendEvent::Connection(ConnectionState::Online), cx);
+            assert!(!state.directory.image_in_cooldown(url));
+        });
+        cx.run_until_parked();
+        assert_eq!(*redrawn.borrow(), [url]);
+    }
+
+    #[gpui_kit::test]
+    fn a_saved_picture_shows_when_the_engines_event_got_lost(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let url = "https://example.test/photo.png";
+        let app = before_the_engine_with_saved(folder.path(), url, cx);
+        app.update(cx, |state, cx| {
+            let engine = Arc::into_inner(super::test_engine(state.store.clone())).unwrap();
+            state.engine = Some(Arc::new(
+                engine.with_image_dir(folder.path(), u64::MAX).unwrap(),
+            ));
+            state.directory.images_requested.insert(url.to_owned());
+            state.take_saved_image(&picture(url), cx);
+            assert!(state.directory.image(url).is_some());
         });
     }
 

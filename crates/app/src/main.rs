@@ -31,6 +31,7 @@ mod park_landing;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod park_personal;
 mod quit;
+mod sign_in_hint;
 mod sign_out;
 mod views;
 mod window_placement;
