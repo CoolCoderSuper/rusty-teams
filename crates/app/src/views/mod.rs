@@ -50,9 +50,9 @@ mod chat_tab_tests;
 #[cfg(test)]
 mod chat_top_key_tests;
 pub mod cold_start_email;
-pub mod connection_banner;
 #[cfg(test)]
 mod composer_key_tests;
+pub mod connection_banner;
 #[cfg(test)]
 mod contacts_key_tests;
 #[cfg(test)]
