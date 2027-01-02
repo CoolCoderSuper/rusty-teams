@@ -2,6 +2,7 @@ use crate::i18n::tr;
 use crate::views::image_memory::preview as scaled_preview;
 use std::rc::Rc;
 
+use app_ui_kit::list_cursor::TabStop as _;
 use app_ui_kit::spoken::{SpokenControl as _, joined};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex};
@@ -24,8 +25,9 @@ const THUMB_MAX_HEIGHT: f32 = 112.;
 const THUMB_RADIUS: f32 = 6.;
 const CLOSE_SIZE: f32 = 28.;
 const JOIN_CHIP_HEIGHT: f32 = 28.;
+pub const JOIN_CHIP_PADDING: f32 = 12.;
 
-pub type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+pub type CloseHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
 pub fn thumbnail_size(declared: Option<(u32, u32)>, width: f32) -> (f32, f32) {
     let aspect = declared.map_or(0.6, |(image_width, image_height)| {
@@ -114,11 +116,13 @@ pub fn link_preview_card(
             .child(icon(IconName::Close, 18., theme::text_muted()))
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .button_named(tr("common.close"))
-            .on_press(move |_, window, cx| {
+            .tab_stop_with_ring_inside()
+            .on_last_press(move |had_keyboard, window, cx| {
                 cx.stop_propagation();
-                close(window, cx);
+                close(*had_keyboard, window, cx);
             })
     });
+    let is_in_composer = close_button.is_some();
     let card = h_flex()
         .id(ElementId::Name(id.clone().into()))
         .relative()
@@ -138,7 +142,7 @@ pub fn link_preview_card(
                 .flex_1()
                 .min_w_0()
                 .gap(px(2.))
-                .when(close_button.is_some(), |column| column.pr(px(CLOSE_SIZE)))
+                .when(is_in_composer, |column| column.pr(px(CLOSE_SIZE)))
                 .child(
                     div()
                         .line_clamp(2)
@@ -165,18 +169,19 @@ pub fn link_preview_card(
                 ),
         )
         .children(close_button)
+        .when(is_in_composer, |card| card.tab_stop_with_ring_inside())
         .button_named(joined([spoken_title, preview.domain()]))
         .on_press(move |_, _, cx| app_ui_kit::render::hooks::open_link(&open_url, cx));
     app_ui_kit::render::link_menu::with_link_menu(card, url)
 }
 
-pub fn meeting_join_chip(id: String, url: String) -> AnyElement {
+pub fn meeting_join_chip(id: String, url: String) -> Stateful<Div> {
     h_flex()
         .id(ElementId::Name(id.into()))
         .flex_none()
         .self_start()
         .h(px(JOIN_CHIP_HEIGHT))
-        .px(px(12.))
+        .px(px(JOIN_CHIP_PADDING))
         .gap(px(4.))
         .items_center()
         .rounded_full()
@@ -197,7 +202,6 @@ pub fn meeting_join_chip(id: String, url: String) -> AnyElement {
             let app = handle.0.clone();
             app.update(cx, |state, cx| state.join_meeting_link(&url, cx));
         })
-        .into_any_element()
 }
 
 #[derive(Default)]

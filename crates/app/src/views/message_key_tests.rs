@@ -7,7 +7,7 @@ use gpui_kit::{
     VisualTestContext, point, px, size,
 };
 
-use super::calls_page_key_tests::{focused_name, tab_to_name};
+use super::calls_page_key_tests::{focused_name, press_key, tab_to_name};
 use super::chat_list_menu_key_tests::{close_menu, menu, menu_of_key, pick};
 use super::chat_list_speech_tests::{change, node, nodes, row_with_the_keyboard};
 use super::message_speech_tests::opened;
@@ -400,4 +400,8 @@ fn space_picks_the_messages_to_forward(cx: &mut TestAppContext) {
     assert_eq!(ring(&mut visual), place);
     visual.simulate_keystrokes("enter");
     assert_eq!(picked(&mut visual), 1);
+    tab_to_name(&mut visual, "Next");
+    press_key(&mut visual, "enter");
+    let receivers = "Type the name of a person, group, or channel";
+    assert_eq!(focused_name(&mut visual), receivers);
 }

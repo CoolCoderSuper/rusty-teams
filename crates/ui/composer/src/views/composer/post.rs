@@ -650,6 +650,8 @@ impl Composer {
                     })
                     .bg(banner_fill(color))
                     .cursor_pointer()
+                    .text_color(black())
+                    .tab_stop_with_ring_inside()
                     .tooltip(move |window, cx| Tooltip::new(color_label(color)).build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(draft) = this.announcement.as_mut() {
@@ -679,6 +681,8 @@ impl Composer {
                     })
                     .bg(black().opacity(0.35))
                     .cursor_pointer()
+                    .text_color(black())
+                    .tab_stop_with_ring_inside()
                     .tooltip(|window, cx| Tooltip::new(tr(BANNER_IMAGE_TOOLTIP)).build(window, cx))
                     .child(symbol("image", SWATCH_SIZE - 6., white()))
                     .on_click(cx.listener(|this, _, window, cx| this.pick_banner_image(window, cx)))
@@ -743,7 +747,8 @@ impl Composer {
             .hover(|button| button.bg(theme::popup_hover()))
             .tooltip(|window, cx| Tooltip::new(tr("common.close")).build(window, cx))
             .child(symbol("close", 18., theme::text_muted()))
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::ClosePost)));
+            .tab_stop_with_ring_inside()
+            .on_press(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::ClosePost)));
         let announcement = self.render_announcement(cx);
         let has_banner = announcement.is_some();
         Some(

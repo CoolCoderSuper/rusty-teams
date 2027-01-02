@@ -1,6 +1,7 @@
 //! A new post for several channels: its row in the box and the dialog that picks them.
 use std::collections::HashSet;
 
+use app_ui_kit::list_cursor::TabStop as _;
 use app_ui_kit::spoken::{SpokenControl as _, read_news, read_text};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -180,6 +181,7 @@ impl Composer {
             .cursor_pointer()
             .hover(|button| button.bg(theme::popup_hover()))
             .child(symbol("add", 18., theme::text_muted()))
+            .tab_stop_with_ring_inside()
             .on_press(cx.listener(|this, _, window, cx| this.open_cross_post_dialog(window, cx)));
         let others = self.cross_post_channels(cx);
         let chips: Vec<AnyElement> = std::iter::once(&current)
@@ -233,7 +235,9 @@ impl Composer {
                 .cursor_pointer()
                 .hover(|button| button.bg(theme::popup_hover()))
                 .child(symbol("close", 14., theme::text_muted()))
-                .on_press(cx.listener(move |this, _, _, cx| {
+                .tab_stop_with_ring_inside()
+                .on_last_press(cx.listener(move |this, had_keyboard, window, cx| {
+                    this.go_on_in_text(*had_keyboard, window, cx);
                     let mut channels = this.cross_post_channels.clone().unwrap_or_default();
                     channels.retain(|channel| *channel != removed);
                     this.set_cross_post(Some(channels), cx);

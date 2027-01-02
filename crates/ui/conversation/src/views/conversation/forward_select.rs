@@ -9,6 +9,8 @@ use crate::rows::MessageRow;
 use crate::theme;
 use crate::views::widgets::icon;
 use app_ui_kit::layout::ROW_PADDING;
+use app_ui_kit::list_cursor::TabStop as _;
+use app_ui_kit::spoken::SpokenControl as _;
 
 pub const FORWARD_FOOTER_TAG: &str = "forward-footer";
 pub const FORWARD_FOOTER_BAR_TAG: &str = "forward-footer/bar";
@@ -172,13 +174,15 @@ fn next_button(enabled: bool, cx: &mut Context<ConversationView>) -> Stateful<Di
         .text_color(theme::on_accent())
         .text_size(theme::text_label())
         .font_weight(FontWeight::SEMIBOLD)
-        .child(next_label());
+        .child(next_label())
+        .button_named(next_label());
     if enabled {
         button
             .cursor_pointer()
             .hover(|button| button.bg(theme::accent_text()))
-            .on_click(cx.listener(|this, _, _, cx| this.forward_next(cx)))
+            .tab_stop_with_ring_inside()
+            .on_press(cx.listener(|this, _, _, cx| this.forward_next(cx)))
     } else {
-        button.opacity(DISABLED_OPACITY)
+        button.aria_disabled(true).opacity(DISABLED_OPACITY)
     }
 }

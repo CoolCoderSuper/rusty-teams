@@ -1,8 +1,11 @@
+use app_ui_kit::list_cursor::TabStop as _;
+use app_ui_kit::spoken::SpokenControl as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::h_flex;
 use gpui_kit::*;
 
 use super::ConversationView;
+use crate::i18n::tr;
 use crate::theme;
 use crate::views::widgets::icon;
 
@@ -16,7 +19,7 @@ const CLOSE_SIZE: f32 = 28.;
 const NOTICE_TINT: f32 = 0.18;
 
 impl ConversationView {
-    pub(super) fn render_absence_notice(&self, cx: &App) -> Option<AnyElement> {
+    pub(super) fn render_absence_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.draft_active {
             return None;
         }
@@ -57,11 +60,17 @@ impl ConversationView {
                         .cursor_pointer()
                         .hover(|button| button.bg(theme::row_hover()))
                         .child(icon(IconName::Close, 18., theme::text_muted()))
-                        .on_click(move |_, _, cx| {
+                        .button_named(tr("common.close"))
+                        .tab_stop_with_ring_inside()
+                        .on_last_press(cx.listener(move |this, had_keyboard, window, cx| {
+                            if *had_keyboard {
+                                this.composer
+                                    .update(cx, |composer, cx| composer.focus(window, cx));
+                            }
                             app.update(cx, |state, cx| {
                                 state.dismiss_absence_notice(&conversation_id, cx)
                             });
-                        }),
+                        })),
                 )
                 .into_any_element(),
         )

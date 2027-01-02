@@ -899,6 +899,28 @@ impl Composer {
         self.schedule_draft_save(cx);
         cx.notify();
     }
+    pub(super) fn press_remove_attachment(
+        &mut self,
+        id: u64,
+        had_keyboard: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.go_on_in_text(had_keyboard, window, cx);
+        self.remove_attachment(id, window, cx);
+    }
+
+    pub(super) fn press_retry_attachment(
+        &mut self,
+        id: u64,
+        had_keyboard: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.go_on_in_text(had_keyboard, window, cx);
+        self.retry_attachment(id, window, cx);
+    }
+
     pub(super) fn retry_attachment(
         &mut self,
         id: u64,

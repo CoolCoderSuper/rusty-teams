@@ -118,6 +118,7 @@ pub const COMPOSER_STACKED_ACTIONS_TAG: &str = "composer/stacked-actions";
 const STACKED_ACTIONS_WIDTH: f32 = 400.;
 pub const COMPOSER_INPUT_TAG: &str = "composer/input";
 pub const COMPOSER_SEND_TAG: &str = "composer/send";
+pub const REPLY_STRIPS_TAG: &str = "composer/reply-strips";
 pub const COMPOSER_FORMAT_TAG: &str = "composer/actions/format";
 pub const COMPOSER_FORMAT_BAR_TAG: &str = "composer/format-bar";
 pub const COMPOSER_FORMAT_DIVIDER_TAG: &str = "composer/format-bar/divider";
@@ -290,6 +291,7 @@ pub struct Composer {
     draft_thread: Option<String>,
     inline: bool,
     replies: Vec<ReplyPreview>,
+    replies_scroll: ScrollHandle,
     editing: Option<EditPreview>,
     /// The number and the last known content, when the box holds an edit that Teams did not take.
     failed_edit: Option<(u64, Outgoing)>,
@@ -368,6 +370,7 @@ pub struct Composer {
     draft_before_edit: Option<(Outgoing, Vec<u64>, HashMap<u64, usize>)>,
     pending_anchors: HashMap<u64, usize>,
     link: ComposeLink,
+    access_focus: FocusHandle,
     fun_picker: Entity<FunPicker>,
     fun_open: Rc<Cell<bool>>,
     /// The GIFs open with the next frame, once the popover of the picker is there.
@@ -522,6 +525,7 @@ impl Composer {
             draft_thread: None,
             inline: false,
             replies: Vec::new(),
+            replies_scroll: ScrollHandle::new(),
             editing: None,
             failed_edit: None,
             tray_before_edit: None,
@@ -591,6 +595,7 @@ impl Composer {
             draft_before_edit: None,
             pending_anchors: HashMap::new(),
             link: ComposeLink::default(),
+            access_focus: cx.focus_handle(),
             fun_picker,
             fun_open: Rc::default(),
             gif_wanted: Rc::default(),
@@ -2225,6 +2230,18 @@ impl Composer {
             cx.notify();
         }
         self.input.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    /// For a control that goes when it is pressed.
+    pub(super) fn go_on_in_text(
+        &mut self,
+        had_keyboard: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if had_keyboard {
+            self.focus(window, cx);
+        }
     }
 
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool {

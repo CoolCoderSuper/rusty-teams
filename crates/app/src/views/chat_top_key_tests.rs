@@ -127,16 +127,21 @@ fn the_keyboard_stays_in_the_banner_while_a_message_is_pinned(cx: &mut TestAppCo
     assert_eq!(focused_name(&mut visual), UNPIN);
 }
 
-/// Somebody else unpins the message. Nothing else in this window takes the keyboard.
-#[gpui_kit::test]
-fn the_window_of_a_chat_keeps_the_keyboard_when_the_banner_goes(cx: &mut TestAppContext) {
-    let _english = locale_test_lock();
+pub(super) fn popped_out(cx: &mut TestAppContext) -> (VisualTestContext, Entity<AppState>) {
+    popped_out_chat(cx, CHAT)
+}
+
+/// A chat in a window of its own.
+pub(super) fn popped_out_chat(
+    cx: &mut TestAppContext,
+    chat: &str,
+) -> (VisualTestContext, Entity<AppState>) {
     let (mut main, app) = open_chat(cx);
     // The news of a meeting has a window too.
     let before = main.update(|_, cx| cx.windows());
     main.update(|_, cx| {
         let target = PopOutTarget {
-            conversation_id: CHAT.to_owned(),
+            conversation_id: chat.to_owned(),
             thread_root: None,
         };
         pop_out(&app, &target, cx);
@@ -146,12 +151,41 @@ fn the_window_of_a_chat_keeps_the_keyboard_when_the_banner_goes(cx: &mut TestApp
     let mut visual = VisualTestContext::from_window(window, &main);
     visual.update(|window, _| window.activate_a11y_for_test());
     bring_to_front(&mut visual);
-    tab_to_name(&mut visual, UNPIN);
-    change(&mut visual, &app, |state, cx| {
+    (visual, app)
+}
+
+fn unpin_for_somebody_else(visual: &mut VisualTestContext, app: &Entity<AppState>) {
+    change(visual, app, |state, cx| {
         let pinned = state.pinned_messages(CHAT)[0].message_id.clone();
         state.set_pinned(CHAT, &pinned, false, cx)
     });
-    assert_eq!(focused_name(&mut visual), "Messages");
+}
+
+/// Nothing else in the window of a chat takes the keyboard. The user can be in another window.
+#[gpui_kit::test]
+fn the_window_of_a_chat_keeps_the_keyboard_when_the_banner_goes(cx: &mut TestAppContext) {
+    let _english = locale_test_lock();
+    for (stop, is_in_front) in [
+        ("Pinned, ", true),
+        ("Pinned, ", false),
+        (UNPIN, true),
+        (UNPIN, false),
+    ] {
+        let (mut visual, app) = popped_out(cx);
+        while !focused_name(&mut visual).starts_with(stop) {
+            visual.simulate_keystrokes("tab");
+        }
+        if !is_in_front {
+            visual.deactivate_window();
+        }
+        unpin_for_somebody_else(&mut visual, &app);
+        visual.simulate_keystrokes("up");
+        assert_eq!(
+            focused_name(&mut visual),
+            "Messages",
+            "{stop} {is_in_front}"
+        );
+    }
 }
 
 #[gpui_kit::test]

@@ -513,7 +513,7 @@ impl Composer {
             .child(
                 div()
                     .id(ElementId::Name(format!("app-card-close-{id}").into()))
-                    .button_named(tr("common.remove"))
+                    .button_named(joined([tr("common.remove"), card.app_name.clone()]))
                     .absolute()
                     .top(px(8.))
                     .right(px(8.))
@@ -525,6 +525,7 @@ impl Composer {
                     .cursor_pointer()
                     .hover(|button| button.bg(theme::popup_hover()))
                     .child(symbol("close", 20., theme::text_muted()))
+                    .tab_stop_with_ring_inside()
                     .on_press(cx.listener(move |this, _, window, cx| {
                         this.remove_app_card(&id, window, cx);
                     })),

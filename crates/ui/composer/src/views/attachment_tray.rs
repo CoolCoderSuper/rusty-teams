@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use app_ui_kit::list_cursor::TabStop as _;
 use app_ui_kit::spoken::{SpokenControl as _, joined, read_news, read_text};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -1240,7 +1241,7 @@ pub fn chip_state(item: &TrayItem) -> ChipState {
     }
 }
 
-type ItemAction<T> = fn(&mut T, u64, &mut Window, &mut Context<T>);
+type ItemAction<T> = fn(&mut T, u64, bool, &mut Window, &mut Context<T>);
 pub type AccessAction<T> = fn(&mut T, u64, ShareRole, &mut Context<T>);
 
 const ACCESS_ROLES: [(ShareRole, &str, &str); 2] = [
@@ -1309,7 +1310,10 @@ fn remove_button<T: 'static>(
         .cursor_pointer()
         .hover(|button| button.bg(theme::popup_hover()))
         .child(icon(IconName::Close, 18., theme::text_muted()))
-        .on_click(cx.listener(move |this, _, window, cx| remove(this, id, window, cx)))
+        .tab_stop_with_ring_inside()
+        .on_last_press(cx.listener(move |this, had_keyboard, window, cx| {
+            remove(this, id, *had_keyboard, window, cx)
+        }))
 }
 
 pub fn preview_size(dimensions: Option<(u32, u32)>, available_width: f32) -> (f32, f32) {
@@ -1517,13 +1521,18 @@ fn chip<T: 'static>(
                     .id(ElementId::Name(format!("attachment-retry-{id}").into()))
                     .button_named(joined([tr("common.retry"), item.name.to_string()]))
                     .flex_none()
+                    .px(px(4.))
+                    .rounded(px(4.))
                     .text_size(theme::text_small())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::accent_text())
                     .cursor_pointer()
                     .hover(|button| button.underline())
                     .child(tr("common.retry"))
-                    .on_click(cx.listener(move |this, _, window, cx| retry(this, id, window, cx))),
+                    .tab_stop_with_ring_inside()
+                    .on_last_press(cx.listener(move |this, had_keyboard, window, cx| {
+                        retry(this, id, *had_keyboard, window, cx)
+                    })),
             )
         })
         .child(remove_button(id, &item.name, remove, cx))

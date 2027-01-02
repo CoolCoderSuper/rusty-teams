@@ -291,7 +291,8 @@ impl Composer {
                             Tooltip::new(tr("composer.delivery.send_as_standard")).build(window, cx)
                         })
                         .child(symbol("close", BANNER_ICON_SIZE, theme::red_tint()))
-                        .on_click(cx.listener(|this, _, window, cx| {
+                        .tab_stop_with_ring_inside()
+                        .on_press(cx.listener(|this, _, window, cx| {
                             this.choose_importance(MessageImportance::Normal, window, cx)
                         })),
                 ),

@@ -1,5 +1,6 @@
 //! "Send a message when their work hours start": a time for the message, offered above the box.
 
+use app_ui_kit::list_cursor::TabStop as _;
 use app_ui_kit::spoken::SpokenControl as _;
 use chrono::{DateTime, Local, Utc};
 use gpui_kit::component::h_flex;
@@ -123,7 +124,9 @@ impl Composer {
                     .text_color(theme::accent_text())
                     .cursor_pointer()
                     .hover(|button| button.bg(theme::popup_hover()))
-                    .on_press(cx.listener(move |this, _, window, cx| {
+                    .tab_stop_with_ring_inside()
+                    .on_last_press(cx.listener(move |this, had_keyboard, window, cx| {
+                        this.go_on_in_text(*had_keyboard, window, cx);
                         this.accept_send_suggestion(at, window, cx);
                     }))
                     .child(label),

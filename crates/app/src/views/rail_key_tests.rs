@@ -129,7 +129,7 @@ fn the_menu_key_moves_an_entry(cx: &mut TestAppContext) {
 }
 
 /// The keys that come while Enter is held, and its release.
-fn hold_enter(visual: &mut VisualTestContext) {
+pub(super) fn hold_enter(visual: &mut VisualTestContext) {
     let keystroke = Keystroke::parse("enter").unwrap();
     visual.simulate_event(KeyDownEvent {
         keystroke: keystroke.clone(),

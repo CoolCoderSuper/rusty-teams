@@ -1,5 +1,6 @@
 //! Answers to the newest message as buttons above the composer: from the bot that wrote it, or
 //! from Teams.
+use app_ui_kit::list_cursor::TabStop as _;
 use app_ui_kit::spoken::SpokenControl as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
@@ -130,10 +131,10 @@ impl ConversationView {
             .into_iter()
             .enumerate()
             .map(|(index, suggestion)| match suggestion {
-                Suggestion::Reply(reply) => reply_button(index, &newest, reply, cx),
+                Suggestion::Reply(reply) => reply_button(index, &newest, reply, reads_older, cx),
                 Suggestion::ShareFile => {
                     let label = tr("conversation.suggested_file");
-                    suggestion_button(index, label)
+                    suggestion_button(index, label, reads_older)
                         .on_press(cx.listener(|this, _, window, cx| {
                             this.composer
                                 .update(cx, |composer, cx| composer.open_attach_menu(window, cx));
@@ -173,7 +174,8 @@ impl ConversationView {
     }
 }
 
-fn suggestion_button(index: usize, label: String) -> Stateful<Div> {
+/// Off while the messages are scrolled up: the buttons can't be seen then.
+fn suggestion_button(index: usize, label: String, is_off: bool) -> Stateful<Div> {
     div()
         .id(("suggested-reply", index))
         .button_named(label.clone())
@@ -189,18 +191,26 @@ fn suggestion_button(index: usize, label: String) -> Stateful<Div> {
         .text_color(theme::accent_text())
         .truncate()
         .child(label)
+        .when(!is_off, |button| button.tab_stop_with_ring_inside())
 }
 
 fn reply_button(
     index: usize,
     newest: &str,
     reply: SuggestedReply,
+    is_off: bool,
     cx: &mut Context<ConversationView>,
 ) -> AnyElement {
     let view = cx.entity().downgrade();
     let (newest, text) = (newest.to_owned(), reply.text.clone());
-    suggestion_button(index, reply.title)
-        .on_press(cx.listener(move |this, _, window, cx| {
+    suggestion_button(index, reply.title, is_off)
+        .menu_key_as_right_click()
+        .on_last_press(cx.listener(move |this, had_keyboard, window, cx| {
+            // The answers go when one is sent.
+            if *had_keyboard {
+                this.composer
+                    .update(cx, |composer, cx| composer.focus(window, cx));
+            }
             this.send_suggested(&reply.text, window, cx);
         }))
         .context_menu(move |menu, _, _| {

@@ -41,6 +41,7 @@ pub struct ChatPopOutView {
     conversation: Entity<ConversationView>,
     image_viewer: Entity<ImageViewerHost>,
     focus: FocusHandle,
+    _focus_lost: Subscription,
 }
 
 impl ChatPopOutView {
@@ -94,7 +95,20 @@ impl ChatPopOutView {
             conversation,
             image_viewer,
             focus,
+            _focus_lost: cx.on_focus_lost(window, Self::take_lost_keyboard),
         }
+    }
+
+    /// A control with the keyboard can go by itself, as a notice that is over. The conversation
+    /// looks first whether it was one of a message.
+    fn take_lost_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        cx.defer_in(window, |this, window, cx| {
+            if this.focus.is_focused(window) {
+                this.conversation
+                    .update(cx, |conversation, cx| conversation.focus_page(window, cx));
+            }
+        });
     }
 
     #[cfg(any(test, feature = "test-support"))]

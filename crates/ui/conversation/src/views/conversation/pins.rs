@@ -248,20 +248,6 @@ impl ConversationView {
         }
     }
 
-    /// Somebody else can unpin the message, and a chat's own window has nothing that takes the
-    /// keyboard then.
-    pub(super) fn follow_lost_pin(
-        &mut self,
-        left: FocusOutEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let went_elsewhere = window.focused(cx) != left.blurred.upgrade();
-        if !went_elsewhere && !self.pin_focus.contains_focused(window, cx) {
-            self.focus_messages(window, cx);
-        }
-    }
-
     pub(super) fn forward_message(&mut self, message_id: &str, cx: &mut Context<Self>) {
         if let Some(conversation_id) = self.conversation_id() {
             self.app.update(cx, |state, cx| {

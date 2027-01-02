@@ -1,7 +1,8 @@
 use super::menu_keys::MenuKey;
 use super::*;
 use app_ui_kit::key_group::TabIn;
-use app_ui_kit::list_cursor::TabStop as _;
+use app_ui_kit::key_stops::{held_key_presses_nothing, with_stops_in_view};
+use app_ui_kit::list_cursor::{RING_WIDTH, TabStop as _};
 use app_ui_kit::spoken::{SpokenControl as _, joined, read_news};
 
 use app_ui_kit::render::elements::emoji_text;
@@ -18,6 +19,7 @@ use super::COMPOSER_INPUT_TAG;
 use super::COMPOSER_SEND_TAG;
 use super::COMPOSER_STACKED_ACTIONS_TAG;
 use super::LINK_PREVIEW_DEBOUNCE;
+use super::REPLY_STRIPS_TAG;
 use super::SEND_DIVIDER_HEIGHT;
 use super::STACKED_ACTIONS_WIDTH;
 
@@ -34,7 +36,9 @@ use super::super::attachment_tray::{
     AccessAction, AltButton, Destination, ItemKind, PreviewImage, inline_preview, render_tray,
 };
 use super::super::format_toolbar::{self};
-use super::super::link_preview::{draft_link, link_preview_card, meeting_join_chip};
+use super::super::link_preview::{
+    JOIN_CHIP_PADDING, draft_link, link_preview_card, meeting_join_chip,
+};
 use super::super::shortcuts::{
     ScrollMessagesPageDown, ScrollMessagesPageUp, ScrollMessagesToBottom, ScrollMessagesToTop,
 };
@@ -239,23 +243,26 @@ impl Composer {
     pub(super) fn render_meeting_chip(&self) -> Option<Div> {
         let url = self.link.meeting.clone()?;
         Some(
-            h_flex()
-                .w_full()
-                .mb(px(6.))
-                .child(meeting_join_chip("composer-meeting-join".to_owned(), url)),
+            h_flex().w_full().mb(px(6.)).child(held_key_presses_nothing(
+                meeting_join_chip("composer-meeting-join".to_owned(), url)
+                    .px(px(JOIN_CHIP_PADDING - RING_WIDTH))
+                    .tab_stop_with_ring(),
+            )),
         )
     }
     pub(super) fn render_link_preview(&self, cx: &mut Context<Self>) -> Option<Div> {
         let preview = self.link.shown()?;
         let composer = cx.weak_entity();
-        let close: super::super::link_preview::CloseHandler = Rc::new(move |_, cx| {
-            composer
-                .update(cx, |this, cx| {
-                    this.link.dismiss();
-                    cx.notify();
-                })
-                .ok();
-        });
+        let close: super::super::link_preview::CloseHandler =
+            Rc::new(move |had_keyboard, window, cx| {
+                composer
+                    .update(cx, |this, cx| {
+                        this.go_on_in_text(had_keyboard, window, cx);
+                        this.link.dismiss();
+                        cx.notify();
+                    })
+                    .ok();
+            });
         Some(div().w_full().mb(px(6.)).child(link_preview_card(
             preview,
             "composer-link-preview".to_owned(),
@@ -344,7 +351,11 @@ impl Composer {
                         .cursor_pointer()
                         .hover(|button| button.bg(theme::row_hover()))
                         .child(icon(IconName::Close, 18., theme::text_muted()))
-                        .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx))),
+                        .tab_stop_with_ring_inside()
+                        .on_last_press(cx.listener(|this, had_keyboard, window, cx| {
+                            this.go_on_in_text(*had_keyboard, window, cx);
+                            this.cancel_edit(window, cx);
+                        })),
                 ),
         )
     }
@@ -401,20 +412,28 @@ impl Composer {
                         .cursor_pointer()
                         .hover(|button| button.bg(theme::row_hover()))
                         .child(icon(IconName::Close, 18., theme::text_muted()))
-                        .on_press(cx.listener(move |this, _, _, cx| {
+                        .tab_stop_with_ring_inside()
+                        .on_last_press(cx.listener(move |this, had_keyboard, window, cx| {
+                            this.go_on_in_text(*had_keyboard, window, cx);
                             this.retain_replies(|id| id != message_id, cx)
                         })),
                 )
         });
+        let strips = v_flex().w_full().gap(px(4.)).children(strips);
         Some(
             v_flex()
                 .id("reply-strips")
+                .debug_selector(|| REPLY_STRIPS_TAG.into())
                 .w_full()
                 .max_h(px(REPLY_STRIPS_MAX_HEIGHT))
                 .mb(px(8.))
-                .gap(px(4.))
                 .overflow_y_scroll()
-                .children(strips),
+                .track_scroll(&self.replies_scroll)
+                .child(with_stops_in_view(
+                    "reply-strips-content",
+                    &self.replies_scroll,
+                    strips,
+                )),
         )
     }
 }
@@ -729,8 +748,8 @@ impl Render for Composer {
             .then(|| {
                 render_tray(
                     &self.tray,
-                    Self::remove_attachment,
-                    Self::retry_attachment,
+                    Self::press_remove_attachment,
+                    Self::press_retry_attachment,
                     choose_access,
                     cx,
                 )

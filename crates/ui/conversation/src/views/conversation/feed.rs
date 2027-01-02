@@ -559,18 +559,24 @@ impl ConversationView {
                         ),
                 )
         });
+        let post = v_flex()
+            .w_full()
+            .track_focus(&self.new_post_focus)
+            .on_any_mouse_down(cx.listener(Self::click_goes_to_page))
+            .child(div().w_full().pt(px(12.)).child(self.composer.clone()))
+            .children(cancel);
         Some(
             v_flex()
                 .w_full()
                 .flex_none()
                 .children(proposal_card)
-                .child(div().w_full().pt(px(12.)).child(self.composer.clone()))
-                .children(cancel)
+                .child(post)
                 .into_any_element(),
         )
     }
 
     pub(super) fn cancel_new_post(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let had_keyboard = self.new_post_focus.contains_focused(window, cx);
         let editing = self.composer.read(cx).is_editing();
         if editing {
             self.composer
@@ -578,6 +584,13 @@ impl ConversationView {
             self.close_edited_post(cx);
         } else {
             self.close_new_post(cx);
+        }
+        match (had_keyboard, self.new_post_open) {
+            (true, true) => self
+                .composer
+                .update(cx, |composer, cx| composer.focus(window, cx)),
+            (true, false) => self.focus_page(window, cx),
+            _ => {}
         }
     }
 

@@ -1,4 +1,7 @@
+use std::rc::Rc;
+
 use app_ui_kit::key_stops::{key_stops_wanted, with_key_stops};
+use app_ui_kit::list_cursor::TabStop as _;
 use app_ui_kit::spoken::SpokenControl as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex};
@@ -645,6 +648,8 @@ pub fn post_in_channel_card(
             ROOT_AVATAR,
         ))
     });
+    let open = Rc::new(open);
+    let write = open.clone();
     v_flex()
         .id(POST_IN_CHANNEL_TAG)
         .debug_selector(|| POST_IN_CHANNEL_TAG.into())
@@ -671,17 +676,24 @@ pub fn post_in_channel_card(
         .child(
             h_flex()
                 .gap(px(4.))
-                .child(card_action(
-                    tr("post_card.post"),
-                    IconName::MessageSquare,
-                    true,
-                ))
+                .child(
+                    card_action(tr("post_card.post"), IconName::MessageSquare, true)
+                        .id("post-in-channel-write")
+                        .button_named(tr("post_card.post_in_channel"))
+                        .tab_stop_with_ring_inside()
+                        .on_press(move |_, window, cx| {
+                            cx.stop_propagation();
+                            write(window, cx);
+                        }),
+                )
                 .child(
                     card_action(tr("post_card.announcement"), IconName::Megaphone, false)
                         .id(POST_IN_CHANNEL_ANNOUNCE_TAG)
                         .debug_selector(|| POST_IN_CHANNEL_ANNOUNCE_TAG.into())
                         .hover(|action| action.bg(theme::reply_surface()))
-                        .on_click(move |_, window, cx| {
+                        .button_named(tr("post_card.announcement"))
+                        .tab_stop_with_ring_inside()
+                        .on_press(move |_, window, cx| {
                             cx.stop_propagation();
                             announce(window, cx);
                         }),

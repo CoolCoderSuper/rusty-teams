@@ -10,6 +10,7 @@ use gpui_kit::*;
 
 use crate::key_stops::key_stop;
 use crate::long_press::right_click_at;
+use crate::spoken::SpokenControl;
 use crate::theme;
 
 const RING_INSET: f32 = 6.;
@@ -552,12 +553,16 @@ pub trait TabStop: StatefulInteractiveElement + Styled + ParentElement {
     }
 
     /// A ring over the edge of the control while the keyboard is on it. It moves nothing and has the
-    /// colour of the control's text, which shows on its fill. For a control without a border, after
-    /// its corners are set.
+    /// colour of the control's text, which shows on its fill. After the corners and the border of
+    /// the control are set.
     fn ring_inside(mut self) -> Self {
         let corners = self.style().corner_radii.clone();
+        let border = self.style().border_widths.top.unwrap_or_default();
         let ring = canvas(
-            |bounds, window, _| window.last_input_was_keyboard() && is_drawn_around(bounds, window),
+            move |bounds, window, _| {
+                let control = bounds.dilate(border.to_pixels(window.rem_size()));
+                window.last_input_was_keyboard() && is_drawn_around(control, window)
+            },
             move |bounds, shown, window, _| {
                 if shown {
                     paint_ring_inside(bounds, &corners, window);
@@ -565,6 +570,23 @@ pub trait TabStop: StatefulInteractiveElement + Styled + ParentElement {
             },
         );
         self.child(ring.absolute().inset_0())
+    }
+
+    /// For a control without a border that goes when it is pressed. `act` is told whether it has the
+    /// keyboard, which must go on elsewhere then: the mouse and a screen reader can press it while
+    /// the keyboard is at another place.
+    fn on_last_press(self, act: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self
+    where
+        Self: SpokenControl,
+    {
+        let place = Rc::new(Cell::new(Bounds::default()));
+        let drawn_at = place.clone();
+        let place_of_control = canvas(move |bounds, _, _| drawn_at.set(bounds), |_, _, _, _| {});
+        self.child(place_of_control.absolute().inset_0())
+            .on_press(move |press, window, cx| {
+                let has_keyboard = is_key(press) || is_drawn_around(place.get(), window);
+                act(&has_keyboard, window, cx)
+            })
     }
 
     /// The ring of a chosen control, which is filled with the accent colour.
@@ -602,6 +624,11 @@ pub trait TabStop: StatefulInteractiveElement + Styled + ParentElement {
 }
 
 impl TabStop for Stateful<Div> {}
+
+/// A screen reader's press has no place.
+fn is_key(press: &ClickEvent) -> bool {
+    matches!(press, ClickEvent::Keyboard(key) if !key.bounds.is_empty())
+}
 
 fn is_drawn_around(control: Bounds<Pixels>, window: &Window) -> bool {
     let is_near = |a: Pixels, b: Pixels| (a - b).abs() < px(1.);

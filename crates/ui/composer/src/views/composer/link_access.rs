@@ -1,11 +1,8 @@
 use std::time::Duration;
 
-use app_ui_kit::spoken::SpokenControl as _;
-use gpui_kit::component::fluent::{
-    MENU_ITEM_GAP, MENU_ITEM_HEIGHT, MENU_ITEM_PADDING_X, MENU_LIST_PADDING,
-};
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::{Disableable as _, h_flex};
 use gpui_kit::*;
 use teams_core::{LinkAccess, ShareRole};
 
@@ -13,16 +10,20 @@ use super::Composer;
 use crate::i18n::tr;
 use crate::outbox::share_error_text;
 use crate::runtime;
-use crate::theme::{self, ElevatedSurface as _};
+use crate::theme;
 use crate::views::attachment_tray::Destination;
 use crate::views::widgets::symbol;
 
 pub const LINK_ACCESS_TAG: &str = "composer/link-access";
-pub const LINK_ACCESS_MENU_TAG: &str = "composer/link-access-menu";
+pub const LINK_ACCESS_BUTTON_TAG: &str = "composer/link-access-button";
 const CHECK_DELAY: Duration = Duration::from_millis(600);
 const BANNER_TINT: f32 = 0.14;
 const ICON_SIZE: f32 = 16.;
 const BUTTON_HEIGHT: f32 = 26.;
+const ACCESS_CHOICES: [(&str, ShareRole); 2] = [
+    ("composer.link_access.can_view", ShareRole::Read),
+    ("composer.link_access.can_edit", ShareRole::Write),
+];
 
 /// Whether the people of the chat can open the SharePoint links in the draft.
 #[derive(Default)]
@@ -32,7 +33,6 @@ pub struct DraftLinkAccess {
     access: LinkAccess,
     /// The links somebody cannot open yet.
     lacking: Vec<String>,
-    menu_open: bool,
     granting: bool,
     task: Option<Task<()>>,
 }
@@ -128,9 +128,16 @@ impl Composer {
         }));
     }
 
+    /// The button goes once the access is given. The menu gives it the keyboard back first.
+    fn leave_access_button(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.defer_in(window, |this, window, cx| {
+            if this.access_focus.contains_focused(window, cx) {
+                this.focus(window, cx);
+            }
+        });
+    }
+
     pub(super) fn grant_link_access(&mut self, role: ShareRole, cx: &mut Context<Self>) {
-        self.link.access.menu_open = false;
-        cx.notify();
         let Some(target) = self.link.access.checked.clone() else {
             return;
         };
@@ -141,12 +148,14 @@ impl Composer {
         let state = self.app.read(cx);
         if state.mode.demo {
             self.link.access.access.someone_lacks = false;
+            cx.notify();
             return;
         }
         let Some(engine) = state.engine.clone() else {
             return;
         };
         self.link.access.granting = true;
+        cx.notify();
         // Detached: writing on or sending does not take back what the user chose.
         cx.spawn(async move |this, cx| {
             let chat = target.0.clone();
@@ -188,32 +197,11 @@ impl Composer {
         let text = state.text()?;
         let read_only = self.app.read(cx).mode.read_only;
         let may_give = state.access.someone_lacks && state.access.can_invite && !read_only;
-        let button = may_give.then(|| {
-            div()
-                .id("composer-link-access-manage")
-                .button_named(tr("shared_tab.access_overview"))
-                .flex_none()
-                .h(px(BUTTON_HEIGHT))
-                .px(px(10.))
-                .flex()
-                .items_center()
-                .rounded(px(6.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme::text())
-                .when(state.granting, |button| button.opacity(0.5))
-                .when(!state.granting, |button| {
-                    button
-                        .cursor_pointer()
-                        .hover(|button| button.bg(theme::popup_hover()))
-                        .on_press(cx.listener(|this, _, _, cx| {
-                            this.link.access.menu_open = !this.link.access.menu_open;
-                            cx.notify();
-                        }))
-                })
-                .child(tr("shared_tab.access_overview"))
-        });
+        let button = may_give.then(|| access_menu(state.granting, cx));
         Some(
             h_flex()
+                .track_focus(&self.access_focus)
+                .on_any_mouse_down(|_, window, _| window.prevent_default())
                 .debug_selector(|| LINK_ACCESS_TAG.into())
                 .relative()
                 .w_full()
@@ -230,54 +218,36 @@ impl Composer {
                 .text_color(theme::text())
                 .child(symbol("warning", ICON_SIZE, theme::amber()))
                 .child(div().flex_1().min_w_0().child(tr(text)))
-                .children(button)
-                .children(state.menu_open.then(|| self.render_link_access_menu(cx))),
+                .children(button),
         )
     }
+}
 
-    fn render_link_access_menu(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let row = |id: &'static str, text: &str, role: ShareRole| {
-            div()
-                .id(id)
-                .button_named(tr(text))
-                .min_h(MENU_ITEM_HEIGHT)
-                .px(MENU_ITEM_PADDING_X)
-                .flex()
-                .items_center()
-                .rounded(px(6.))
-                .cursor_pointer()
-                .hover(|row| row.bg(theme::popup_hover()))
-                .on_press(cx.listener(move |this, _, _, cx| this.grant_link_access(role, cx)))
-                .child(tr(text))
-        };
-        v_flex()
-            .id("composer-link-access-menu")
-            .debug_selector(|| LINK_ACCESS_MENU_TAG.into())
-            .absolute()
-            .bottom(relative(1.))
-            .right_0()
-            .mb(px(6.))
-            .max_w(relative(1.))
-            .p(MENU_LIST_PADDING)
-            .gap(MENU_ITEM_GAP)
-            .rounded(px(10.))
-            .flyout_surface()
-            .occlude()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.link.access.menu_open = false;
-                cx.notify();
-            }))
-            .child(row(
-                "composer-link-access-view",
-                "composer.link_access.can_view",
-                ShareRole::Read,
-            ))
-            .child(row(
-                "composer-link-access-edit",
-                "composer.link_access.can_edit",
-                ShareRole::Write,
-            ))
-    }
+/// The button with what the people of the chat may do with the links.
+fn access_menu(granting: bool, cx: &mut Context<Composer>) -> impl IntoElement {
+    let composer = cx.weak_entity();
+    Button::new("composer-link-access-manage")
+        .debug_selector(|| LINK_ACCESS_BUTTON_TAG.into())
+        .ghost()
+        .flex_none()
+        .h(px(BUTTON_HEIGHT))
+        .px(px(10.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .label(tr("shared_tab.access_overview"))
+        .disabled(granting)
+        .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
+            ACCESS_CHOICES.iter().fold(menu, |menu, (text, role)| {
+                let (role, composer) = (*role, composer.clone());
+                menu.item(PopupMenuItem::new(tr(text)).on_click(move |_, window, cx| {
+                    composer
+                        .update(cx, |this, cx| {
+                            this.grant_link_access(role, cx);
+                            this.leave_access_button(window, cx);
+                        })
+                        .ok();
+                }))
+            })
+        })
 }
 
 #[cfg(test)]

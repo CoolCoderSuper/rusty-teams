@@ -1,6 +1,7 @@
 //! The line below the box that says which key starts a new line. Teams shows it as soon as there is
 //! text, and a click on the key opens the setting.
 
+use app_ui_kit::key_stops::key_stop;
 use app_ui_kit::spoken::SpokenControl as _;
 use app_widgets::main_window;
 use gpui_kit::component::h_flex;
@@ -81,6 +82,9 @@ impl Composer {
                         .cursor_pointer()
                         .text_color(theme::accent_text())
                         .hover(|key| key.underline())
+                        .focus_visible(|key| key.underline().bg(theme::popup_hover()))
+                        .map(key_stop)
+                        .on_any_mouse_down(|_, window, _| window.prevent_default())
                         .on_press(move |_, _, cx| open_chat_settings(app.clone(), cx))
                         .child(key),
                 )
