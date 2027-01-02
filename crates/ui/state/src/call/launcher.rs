@@ -250,6 +250,26 @@ impl CallLauncher {
         on_event: impl Fn(EngineEvent) + Send + 'static,
         on_consumer_refusal: impl Future<Output = ()> + Send + 'static,
     ) -> Arc<CallLauncher> {
+        Self::start_in_tenant(
+            transport,
+            None,
+            ringable,
+            log,
+            on_event,
+            on_consumer_refusal,
+        )
+    }
+
+    /// Starts the work calling engine, optionally pinned to a guest `tenant` when the account's
+    /// home tenant is the consumer tenant.
+    pub fn start_in_tenant(
+        transport: Arc<dyn Transport>,
+        tenant: Option<String>,
+        ringable: bool,
+        log: SessionDiagnostics,
+        on_event: impl Fn(EngineEvent) + Send + 'static,
+        on_consumer_refusal: impl Future<Output = ()> + Send + 'static,
+    ) -> Arc<CallLauncher> {
         let launcher = Arc::new(CallLauncher {
             engine: watch::channel(None).0,
             rejected_engine: Arc::new(Mutex::new(None)),
@@ -267,16 +287,31 @@ impl CallLauncher {
         // Kept across retries: a fresh session would forget the token cooldown and reload the tabs each try.
         let sessions = Arc::new(OnceCell::new());
         let handle = crate::runtime::handle().spawn(async move {
-            let Some((engine, mut events)) = start_with_retry(
-                || start_engine(transport.clone(), sessions.clone(), ringable, log.clone()),
+            let start = || {
+                start_with_retry(
+                    || {
+                        start_engine(
+                            transport.clone(),
+                            tenant.clone(),
+                            sessions.clone(),
+                            ringable,
+                            log.clone(),
+                        )
+                    },
+                    &running.starts,
+                    start_refused,
+                    &START_RETRY_STEPS,
+                    START_RETRY_STEADY,
+                )
+            };
+            let started = start_past_refusal(
+                start,
+                tenant.is_some(),
+                on_consumer_refusal,
                 &running.starts,
-                start_refused,
-                &START_RETRY_STEPS,
                 START_RETRY_STEADY,
-            )
-            .await
-            else {
-                on_consumer_refusal.await;
+            );
+            let Some((engine, mut events)) = started.await else {
                 return;
             };
             if running.starts.cancelled.load(Ordering::SeqCst) {
@@ -1150,8 +1185,37 @@ where
     }
 }
 
+/// In a guest tenant the account stays when Microsoft refuses it as a personal one, so the engine
+/// starts once the right account is signed in.
+async fn start_past_refusal<T, F>(
+    mut start: impl FnMut() -> F,
+    in_guest_tenant: bool,
+    on_consumer_refusal: impl Future<Output = ()>,
+    starts: &Starts,
+    wait: Duration,
+) -> Option<T>
+where
+    F: Future<Output = Option<T>>,
+{
+    if let Some(started) = start().await {
+        return Some(started);
+    }
+    on_consumer_refusal.await;
+    while in_guest_tenant && !starts.cancelled.load(Ordering::SeqCst) {
+        tokio::select! {
+            _ = tokio::time::sleep(wait) => {}
+            _ = starts.wake.notified() => {}
+        }
+        if let Some(started) = start().await {
+            return Some(started);
+        }
+    }
+    None
+}
+
 async fn start_engine(
     transport: Arc<dyn Transport>,
+    tenant: Option<String>,
     sessions: Arc<OnceCell<(Session, Session)>>,
     ringable: bool,
     log: SessionDiagnostics,
@@ -1164,6 +1228,10 @@ async fn start_engine(
             let session =
                 Session::with_transport(transport.clone(), SessionConfig::for_app()).await?;
             let poll_session = Session::with_transport(transport, SessionConfig::for_app()).await?;
+            let (session, poll_session) = match tenant.as_deref() {
+                Some(tenant) => (session.in_tenant(tenant), poll_session.in_tenant(tenant)),
+                None => (session, poll_session),
+            };
             Ok::<_, calling::Error>((session, poll_session))
         })
         .await?
@@ -1367,6 +1435,26 @@ mod tests {
         ));
         assert_eq!(started, Some(2));
         assert_eq!(attempts.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn calls_start_again_after_a_refusal_only_in_a_guest_tenant() {
+        for (in_guest_tenant, expected) in [(true, Some(3)), (false, None)] {
+            let (mut attempts, mut refusals) = (0, 0);
+            let started = start_past_refusal(
+                || {
+                    attempts += 1;
+                    std::future::ready((attempts == 3).then_some(attempts))
+                },
+                in_guest_tenant,
+                async { refusals += 1 },
+                &Starts::default(),
+                Duration::ZERO,
+            )
+            .await;
+            assert_eq!(started, expected);
+            assert_eq!(refusals, 1);
+        }
     }
 
     #[tokio::test]
