@@ -103,8 +103,13 @@ impl AppState {
             .settings
             .as_ref()
             .and_then(|settings| settings.display_locale.clone());
+        let shown_at_start = self.translation.settings.clone();
+        let settings_lock = self.account_settings_lock.clone();
         let receiver = runtime::spawn(async move {
-            let settings = engine.language_settings().await;
+            let settings = {
+                let _guard = settings_lock.lock().await;
+                engine.language_settings().await
+            };
             let locale = settings
                 .as_ref()
                 .ok()
@@ -124,11 +129,7 @@ impl AppState {
             };
             this.update(cx, |state, cx| {
                 match settings {
-                    Ok(settings) => {
-                        state.translation.settings = Some(settings);
-                        state.apply_regional_format();
-                        state.save_translation_settings();
-                    }
+                    Ok(settings) => state.apply_read_settings(settings, &shown_at_start, cx),
                     Err(error) => {
                         state.account_settings_failed = true;
                         state
@@ -150,6 +151,21 @@ impl AppState {
             .ok();
         })
         .detach();
+    }
+
+    /// Reads again when something was chosen since `shown_at_start`: the answer may be older.
+    fn apply_read_settings(
+        &mut self,
+        settings: LanguageSettings,
+        shown_at_start: &Option<LanguageSettings>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.translation.settings != *shown_at_start {
+            return self.refresh_translation_settings(cx);
+        }
+        self.translation.settings = Some(settings);
+        self.apply_regional_format();
+        self.save_translation_settings();
     }
 
     fn translation_changed(&mut self, cx: &mut Context<Self>) {
@@ -487,6 +503,7 @@ impl AppState {
         let Some(engine_or_demo) = self.chat_action_engine(cx) else {
             return;
         };
+        let written = updated.clone();
         let previous = self.translation.settings.replace(updated);
         self.save_translation_settings();
         self.translation_changed(cx);
@@ -494,10 +511,17 @@ impl AppState {
         let Some(engine) = engine_or_demo else {
             return;
         };
+        let settings_lock = self.account_settings_lock.clone();
         self.run_chat_action(
             label,
-            async move { engine.patch_language_settings(patch).await },
+            async move {
+                let _guard = settings_lock.lock().await;
+                engine.patch_language_settings(patch).await
+            },
             move |state, cx| {
+                if state.translation.settings.as_ref() != Some(&written) {
+                    return state.refresh_translation_settings(cx);
+                }
                 state.translation.settings = previous;
                 state.save_translation_settings();
                 state.translation_changed(cx);
@@ -505,5 +529,37 @@ impl AppState {
             |_, _| {},
             cx,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use gpui_kit::{AppContext as _, TestAppContext};
+
+    use super::LanguageSettings;
+    use crate::app_state::{AppState, Mode, test_engine};
+
+    #[gpui_kit::test]
+    fn a_language_chosen_during_a_read_is_not_overwritten(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(store::Store::open_in_memory().unwrap());
+        let engine = test_engine(store.clone());
+        let app = cx.new(|_| AppState::new(store, Mode::default()));
+        let target = |state: &AppState| state.translation.settings.clone()?.target_locale;
+        let german = LanguageSettings {
+            target_locale: Some("de".into()),
+            ..LanguageSettings::default()
+        };
+        app.update(cx, |state, cx| {
+            state.engine = Some(engine);
+            state.apply_read_settings(german.clone(), &None, cx);
+            assert_eq!(target(state), Some("de".into()));
+            let shown_at_start = state.translation.settings.clone();
+            state.set_translation_target("fr", cx);
+            state.apply_read_settings(german, &shown_at_start, cx);
+            assert_eq!(target(state), Some("fr".into()));
+        });
     }
 }

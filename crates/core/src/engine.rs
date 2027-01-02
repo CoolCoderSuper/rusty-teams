@@ -143,6 +143,8 @@ pub struct SyncEngine<R: Remote = Graph> {
     my_user_id: OnceCell<String>,
     my_tenant_id: OnceCell<String>,
     pub(crate) chat_list_settings_lock: tokio::sync::Mutex<()>,
+    /// Held until the answer is stored, so a slow read does not store over a later change.
+    pub(crate) chat_settings_lock: tokio::sync::Mutex<()>,
     pub(crate) folder_source: Option<Arc<dyn FolderSource>>,
     /// Section, pin and collapse writes, so a folder read that overlapped one answers with older
     /// sections and must not overwrite them (issue #290).
@@ -268,6 +270,7 @@ impl<R: Remote> SyncEngine<R> {
             folder_toggles_touched: std::sync::Mutex::default(),
             folder_toggle_seq: AtomicU64::new(0),
             chat_list_settings_lock: tokio::sync::Mutex::new(()),
+            chat_settings_lock: tokio::sync::Mutex::new(()),
             presences: Mutex::new(HashMap::new()),
             watched_presence: Mutex::new(HashSet::new()),
             presence_endpoint: Mutex::new(None),

@@ -26,10 +26,14 @@ impl AppState {
             return;
         }
         let read = if let Some(engine) = self.engine.clone() {
-            runtime::spawn(async move { engine.sound_settings().await })
+            let settings_lock = self.account_settings_lock.clone();
+            runtime::spawn(async move {
+                let _guard = settings_lock.lock().await;
+                engine.sound_settings().await
+            })
         } else if let Some(session) = self.personal_session.clone() {
             let ringtones = crate::notify::settings::load(&self.store).sounds.ringtones;
-            let settings_lock = self.personal_chat_settings_lock.clone();
+            let settings_lock = self.account_settings_lock.clone();
             runtime::spawn(async move {
                 let _guard = settings_lock.lock().await;
                 PersonalSoundSettings::new(PersonalCookieTransport::new(&session))
@@ -89,14 +93,17 @@ impl AppState {
         };
         self.account_sounds = Some(updated.clone());
         let restore = previous.clone();
+        let written = updated.clone();
+        let settings_lock = self.account_settings_lock.clone();
         self.run_chat_action(
             app_base::ui_locale::tr("state.label.sound_setting"),
             async move {
+                let _guard = settings_lock.lock().await;
                 engine
                     .save_sound_settings(&user_mri, &previous, &updated)
                     .await
             },
-            move |state, cx| state.apply_account_sounds(restore, cx),
+            move |state, cx| state.take_back_sounds(&written, restore, cx),
             |_, _| {},
             cx,
         );
@@ -118,7 +125,7 @@ impl AppState {
         };
         let restore = previous.clone();
         let written = updated.clone();
-        let settings_lock = self.personal_chat_settings_lock.clone();
+        let settings_lock = self.account_settings_lock.clone();
         self.run_chat_action(
             app_base::ui_locale::tr("state.label.sound_setting"),
             async move {
@@ -128,16 +135,24 @@ impl AppState {
                     .await
                     .map_err(Into::into)
             },
-            move |state, cx| {
-                if state.account_sounds.as_ref() == Some(&written) {
-                    state.apply_account_sounds(restore, cx);
-                } else {
-                    state.refresh_sound_settings(cx);
-                }
-            },
+            move |state, cx| state.take_back_sounds(&written, restore, cx),
             |_, _| {},
             cx,
         );
+    }
+
+    /// Goes back to `restore`, or asks Teams when something was changed after `written`.
+    fn take_back_sounds(
+        &mut self,
+        written: &SoundSettings,
+        restore: SoundSettings,
+        cx: &mut Context<Self>,
+    ) {
+        if self.account_sounds.as_ref() == Some(written) {
+            self.apply_account_sounds(restore, cx);
+        } else {
+            self.refresh_sound_settings(cx);
+        }
     }
 
     fn apply_account_sounds(&mut self, settings: SoundSettings, cx: &mut Context<Self>) {

@@ -343,14 +343,16 @@ pub struct AppState {
     presence_refresh_task: Option<Task<()>>,
     /// Personal Teams Free page-fetch session (ADR 0031); set once personal sync connects.
     pub personal_session: Option<session::Session>,
-    pub(crate) personal_chat_settings_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
+    /// Held while account settings are read or saved. Chat settings and sounds are kept in one
+    /// property, which is read, changed and written back.
+    pub(crate) account_settings_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     skin_tone_save_generation: u64,
     skin_tone_saves_in_flight: usize,
     confirmed_skin_tone: Option<u8>,
-    pub(crate) personal_chat_setting_generations: std::collections::HashMap<&'static str, u64>,
-    pub(crate) personal_chat_setting_completions: std::collections::HashMap<&'static str, u64>,
-    pub(crate) personal_chat_setting_in_flight: std::collections::HashMap<&'static str, usize>,
-    pub(crate) confirmed_personal_chat_settings:
+    pub(crate) chat_setting_generations: std::collections::HashMap<&'static str, u64>,
+    pub(crate) chat_setting_completions: std::collections::HashMap<&'static str, u64>,
+    pub(crate) chat_setting_in_flight: std::collections::HashMap<&'static str, usize>,
+    pub(crate) confirmed_chat_settings:
         std::collections::HashMap<&'static str, Option<serde_json::Value>>,
     chat_section_generation: u64,
     pending_chat_sections: std::collections::HashMap<ChatSection, (u64, bool)>,
@@ -1032,14 +1034,14 @@ impl AppState {
             may_delete_emoji: false,
             presence_refresh_task: None,
             personal_session: None,
-            personal_chat_settings_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+            account_settings_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
             skin_tone_save_generation: 0,
             skin_tone_saves_in_flight: 0,
             confirmed_skin_tone: None,
-            personal_chat_setting_generations: std::collections::HashMap::new(),
-            personal_chat_setting_completions: std::collections::HashMap::new(),
-            personal_chat_setting_in_flight: std::collections::HashMap::new(),
-            confirmed_personal_chat_settings: std::collections::HashMap::new(),
+            chat_setting_generations: std::collections::HashMap::new(),
+            chat_setting_completions: std::collections::HashMap::new(),
+            chat_setting_in_flight: std::collections::HashMap::new(),
+            confirmed_chat_settings: std::collections::HashMap::new(),
             chat_section_generation: 0,
             pending_chat_sections: std::collections::HashMap::new(),
             personal_realtime_started: false,
@@ -1547,7 +1549,7 @@ impl AppState {
             let mut updated = self.directory.section_settings;
             updated.set(section, enabled);
             self.apply_section_settings(updated, cx);
-            let settings_lock = self.personal_chat_settings_lock.clone();
+            let settings_lock = self.account_settings_lock.clone();
             self.run_chat_action(
                 app_base::ui_locale::tr("state.label.chat_list_setting"),
                 async move {
@@ -1636,7 +1638,7 @@ impl AppState {
             self.skin_tone_save_generation = self.skin_tone_save_generation.wrapping_add(1);
             self.skin_tone_saves_in_flight += 1;
             let generation = self.skin_tone_save_generation;
-            let settings_lock = self.personal_chat_settings_lock.clone();
+            let settings_lock = self.account_settings_lock.clone();
             let _ = teams_core::store_account_skin_tone(&self.store, tone);
             self.run_chat_action(
                 app_base::ui_locale::tr("state.label.skin_tone"),

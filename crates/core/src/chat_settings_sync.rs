@@ -25,6 +25,7 @@ pub fn store_chat_settings(store: &Store, document: &ChatSettingsDocument) -> Re
 
 impl<R: Remote> SyncEngine<R> {
     pub async fn refresh_chat_settings(&self) -> Result<ChatSettingsDocument> {
+        let _guard = self.chat_settings_lock.lock().await;
         let document = self.remote.chat_settings().await?;
         store_chat_settings(&self.store, &document)?;
         Ok(document)
@@ -34,6 +35,7 @@ impl<R: Remote> SyncEngine<R> {
         &self,
         change: ChatSettingChange,
     ) -> Result<ChatSettingsDocument> {
+        let _guard = self.chat_settings_lock.lock().await;
         let document = self.remote.save_chat_setting(change).await?;
         store_chat_settings(&self.store, &document)?;
         Ok(document)
