@@ -384,6 +384,7 @@ impl AppState {
         // The menu's thumbnails are taken while it is open (`refresh_share_sources`).
         if opened {
             self.refresh_share_sources();
+            self.look_for_decks(cx);
         }
         // A plain listing ends the previews that are still being taken.
         if closed {

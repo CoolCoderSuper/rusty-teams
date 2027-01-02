@@ -124,6 +124,7 @@ const DIRECT_DOWN_FOR: Duration = Duration::from_secs(180);
 /// A TLS handshake that stalls must not hold a request for the whole timeout.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const GZIP: &str = "gzip";
+const CHAIN_HEADER: &str = "X-Microsoft-Skype-Chain-ID";
 const BAD_BASE64: &str = "request body is no valid base64";
 /// Start of the reason when there was no connection at all, so nothing was sent.
 const NOT_CONNECTED: &str = "not connected";
@@ -688,6 +689,10 @@ impl NativeHttp {
             .get("Retry-After")
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
+        let chain_id = response.headers().get(CHAIN_HEADER);
+        if let Some((trace, id)) = current().zip(chain_id.and_then(|id| id.to_str().ok())) {
+            trace.answered_in_chain(id.to_owned());
+        }
         if request.binary && response.status().is_success() {
             let content_type = response
                 .headers()
@@ -1043,6 +1048,35 @@ mod tests {
         let answer = http.execute(&request, None).await;
         let again = page_may_retry(&request, &answer);
         (answer, again)
+    }
+
+    #[tokio::test]
+    async fn a_trace_tells_the_call_that_the_answer_belongs_to() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = socket.read(&mut [0u8; 1024]).await;
+            let answer = format!(
+                "HTTP/1.1 201 Created\r\n{CHAIN_HEADER}: running\r\nContent-Length: 0\r\n\r\n"
+            );
+            socket.write_all(answer.as_bytes()).await.unwrap();
+        });
+        let http = NativeHttp::new(Duration::from_secs(10), 1024).unwrap();
+        let (trace, lines) = crate::trace::collecting("POST join");
+        let request = Request::get(format!("http://{address}/"));
+        let answer = crate::trace::attempt(Some(&trace), http.execute(&request, None)).await;
+        assert_eq!(answer.status, 201);
+        assert_eq!(trace.chain_id().as_deref(), Some("running"));
+        assert!(
+            !lines
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|line| line.contains("running"))
+        );
     }
 
     #[tokio::test]

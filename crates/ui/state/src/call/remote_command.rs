@@ -397,7 +397,7 @@ impl AppState {
         }
     }
 
-    fn share_first_screen(&self) {
+    fn share_first_screen(&mut self) {
         let screen = self.call.as_ref().and_then(|call| {
             call.model
                 .share_sources
@@ -406,6 +406,7 @@ impl AppState {
                 .cloned()
         });
         if let Some(screen) = screen {
+            self.drop_waiting_deck();
             self.send_call_command(CallCommand::StartShare(screen));
         }
     }

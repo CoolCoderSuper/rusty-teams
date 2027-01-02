@@ -905,6 +905,7 @@ calls:
     whiteboards_meetings_only: Os quadros pertencem a reuniões
     whiteboard_open_failed: Não foi possível abrir o quadro
     app_share_failed: "Não foi possível compartilhar o conteúdo deste aplicativo"
+    deck_share_failed: "Não foi possível compartilhar o arquivo"
     reaction_failed: Não foi possível enviar a reação
     recording_not_started: A gravação não foi iniciada
     recording_start_failed: Não foi possível iniciar a gravação
@@ -1003,6 +1004,7 @@ calls:
     camera_edges_found: "Bordas detectadas"
     whiteboard: "Microsoft Whiteboard"
     whiteboard_detail: "Trabalhe junto em um quadro branco."
+    decks: "PowerPoint Live"
   breakout:
     assign_managers: "Atribuir apresentadores para gerenciar salas"
     no_invited_presenters: "Nenhuma pessoa convidada é apresentadora. Somente apresentadores podem gerenciar salas."

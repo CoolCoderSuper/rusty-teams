@@ -905,6 +905,7 @@ calls:
     whiteboards_meetings_only: "Bảng trắng chỉ dùng trong cuộc họp"
     whiteboard_open_failed: "Không mở được bảng trắng"
     app_share_failed: "Không thể chia sẻ nội dung từ ứng dụng này"
+    deck_share_failed: "Chúng tôi không thể chia sẻ tệp"
     reaction_failed: "Không gửi được biểu tượng cảm xúc"
     recording_not_started: "Việc ghi chưa bắt đầu"
     recording_start_failed: "Không bắt đầu ghi được"
@@ -1003,6 +1004,7 @@ calls:
     camera_edges_found: "Đã phát hiện cạnh"
     whiteboard: "Microsoft Whiteboard"
     whiteboard_detail: "Làm việc cùng nhau trên bảng trắng."
+    decks: "PowerPoint trực tiếp"
   breakout:
     assign_managers: "Chỉ định diễn giả quản lý phòng"
     no_invited_presenters: "Không có ai được mời là diễn giả. Chỉ diễn giả mới có thể quản lý phòng."

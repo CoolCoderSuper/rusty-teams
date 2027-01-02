@@ -33,7 +33,7 @@ use crate::transfer::Replacement;
 use crate::urgent::{Hold, Queued, Urgent};
 use crate::video_frame::{VideoHub, VideoKey, VideoPicture};
 use crate::video_layout::VideoWant;
-use crate::whiteboard::{BoardAddress, ContentShare, StageApp};
+use crate::whiteboard::{BoardAddress, ContentShare, StageApp, StageDeck};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallCommand {
@@ -172,6 +172,8 @@ pub enum CallCommand {
     },
     /// Shows the page of an app to everybody, with the same session as a board.
     ShareApp(StageApp),
+    /// Shows a PowerPoint file to everybody, with the same session as a board.
+    ShareDeck(Box<StageDeck>),
     /// The page of our shared board has a new address.
     BoardAddress(BoardAddress),
     StopBoard,
@@ -227,6 +229,8 @@ pub enum CallUpdate {
     OwnIdentity {
         mri: String,
     },
+    /// What Teams calls this call, the same for everybody in it.
+    CallId(String),
     VideoReady,
     VideoStopped(VideoKey),
     ScreenShare(Option<String>),
@@ -277,6 +281,8 @@ pub enum CallUpdate {
     OwnBoard(Option<ContentShare>),
     /// The app did not get on the stage.
     AppNotShared(StageApp),
+    /// The deck with this [`StageDeck::share_id`] did not get on the stage.
+    DeckNotShared(String),
     BreakoutMove(BreakoutMove),
     BreakoutRoom {
         main: MeetingTarget,

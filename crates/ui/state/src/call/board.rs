@@ -19,6 +19,7 @@ use url::Url;
 use crate::app_page::{HostedPage, Opened, Place, page_of};
 use crate::app_state::AppState;
 use crate::backend::Engine;
+use crate::call::deck::{DeckSource, deck_page};
 use crate::call::join::meeting_target;
 use crate::task_dialog::fetch_identity;
 
@@ -29,13 +30,15 @@ pub struct SharedBoard {
     pub session_id: String,
     pub url: String,
     pub pass_through: Option<String>,
-    /// `None` is a whiteboard.
-    app_id: Option<String>,
+    pub(super) app_id: Option<String>,
     /// We share it: our page makes the board's file and tells where it is.
     pub is_own: bool,
     pub thread_id: String,
     /// `None` is the own tenant.
-    meeting_tenant_id: Option<String>,
+    pub(super) meeting_tenant_id: Option<String>,
+    pub(super) deck: Option<DeckSource>,
+    /// What Teams calls the call, the same for everybody in it.
+    pub(super) call_id: Option<String>,
 }
 
 #[derive(Clone)]
@@ -48,6 +51,10 @@ impl SharedBoard {
     pub fn is_app(&self) -> bool {
         self.app_id.is_some()
     }
+
+    pub fn is_deck(&self) -> bool {
+        self.deck.is_some()
+    }
 }
 
 impl AppState {
@@ -55,13 +62,20 @@ impl AppState {
     /// browser.
     pub fn shared_board(&self) -> Option<SharedBoard> {
         self.web_pages.as_ref()?;
+        if let Some(deck) = self.deck_on_stage() {
+            return Some(deck);
+        }
         let call = self.call.as_ref()?;
         let share = call.model.shared_board()?;
         let url = share.url.as_deref()?;
         // The page of an app is checked against the app when it opens.
-        if share.app_id.is_none() && !sdk::is_whiteboard_page(url)
-            || share.app_id.is_some() && !self.hosts_app_pages()
-        {
+        // Its viewer is checked when Teams tells of it. A personal account has no sign-in for it.
+        let is_deck = share.deck.is_some() && self.mode.context == TeamsContext::Work;
+        let is_shown = match &share.app_id {
+            Some(_) => self.hosts_app_pages(),
+            None => is_deck || sdk::is_whiteboard_page(url),
+        };
+        if !is_shown {
             return None;
         }
         let meeting = call.meeting_target.as_ref();
@@ -74,6 +88,11 @@ impl AppState {
             is_own: call.model.shows_own_board(),
             thread_id: thread_id.or_else(|| call.chat_thread())?.to_owned(),
             meeting_tenant_id: meeting.map(|meeting| meeting.tenant_id.clone()),
+            deck: share
+                .deck
+                .clone()
+                .map(|deck| DeckSource::Shared(Box::new(deck))),
+            call_id: call.model.call_id.clone(),
         })
     }
 }
@@ -90,6 +109,7 @@ impl AppState {
             return;
         };
         let title = call.model.title.clone();
+        self.drop_waiting_deck();
         self.send_call_command(CallCommand::ShareBoard { title });
     }
 
@@ -148,6 +168,8 @@ impl AppState {
                     is_own: true,
                     thread_id: chat_id,
                     meeting_tenant_id: Some(target.tenant_id.clone()),
+                    deck: None,
+                    call_id: None,
                 },
                 target,
                 session,
@@ -186,9 +208,13 @@ async fn app_on_stage(
 /// `meeting` is what an app on the stage may learn about the meeting.
 pub async fn shared_board_page(
     engine: Arc<Engine>,
+    session: Option<Arc<Session>>,
     board: &SharedBoard,
     meeting: Option<Value>,
 ) -> Option<BoardPage> {
+    if board.is_deck() {
+        return deck_page(engine, session, board).await;
+    }
     if let Some(app_id) = &board.app_id {
         return app_on_stage(engine, board, app_id, meeting).await;
     }

@@ -14,6 +14,7 @@ pub struct BoardView {
     session_id: String,
     is_own: bool,
     is_app: bool,
+    is_deck: bool,
     /// The address that the page has, with what belongs to it.
     told: (String, Option<String>),
     takes_changes: bool,
@@ -32,11 +33,12 @@ impl BoardView {
     ) -> Self {
         let state = app.read(cx);
         let engine = state.engine.clone();
+        let session = state.session_for_slides();
         let meeting = state.meeting_for_apps(&board.thread_id);
         let session_id = board.session_id.clone();
-        let (is_own, is_app) = (board.is_own, board.is_app());
+        let (is_own, is_app, is_deck) = (board.is_own, board.is_app(), board.is_deck());
         let told = (board.url.clone(), board.pass_through.clone());
-        let page = async move { shared_board_page(engine?, &board, meeting).await };
+        let page = async move { shared_board_page(engine?, session, &board, meeting).await };
         let page = cx.new(|cx| WebBoard::new(app.clone(), page, window, cx));
         let events = cx.subscribe(&page, Self::on_event);
         BoardView {
@@ -44,6 +46,7 @@ impl BoardView {
             session_id,
             is_own,
             is_app,
+            is_deck,
             told,
             takes_changes: false,
             failed: false,
@@ -77,10 +80,19 @@ impl BoardView {
                 }
             }
             WebBoardEvent::Setup(_) => {}
+            WebBoardEvent::Picture(picture) if self.is_own && self.is_deck => {
+                let picture = picture.clone();
+                (self.app).update(cx, |state, _| {
+                    state.deck_is_ready(&self.session_id, picture)
+                });
+            }
+            WebBoardEvent::Picture(_) => {}
             WebBoardEvent::Failed => {
                 self.failed = true;
                 cx.notify();
-                if self.is_own {
+                if self.is_own && self.is_deck {
+                    (self.app).update(cx, |state, cx| state.deck_failed(&self.session_id, cx));
+                } else if self.is_own {
                     (self.app).update(cx, |state, cx| state.stop_call_share(cx));
                 }
             }

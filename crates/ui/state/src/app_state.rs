@@ -707,6 +707,7 @@ pub struct AppState {
     /// The breakout rooms of the organizer are open beside the call.
     pub breakout_panel: Option<AnyView>,
     pub meeting_apps: crate::call::meeting_apps::MeetingApps,
+    pub decks: crate::call::deck::Decks,
     pub rings: Rings,
     pub live_meetings: HashMap<String, LiveMeeting>,
     pub(crate) live_session: Option<Arc<session::Session>>,
@@ -1333,6 +1334,7 @@ impl AppState {
             transcript_panel: None,
             breakout_panel: None,
             meeting_apps: Default::default(),
+            decks: Default::default(),
             rings: Rings::default(),
             live_meetings: HashMap::new(),
             live_session: None,

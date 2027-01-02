@@ -2006,6 +2006,12 @@ pub(super) async fn on_command(
             }
             super::own_board::start(s, inner.session.clone(), OnStage::App(app), control);
         }
+        Some(CallCommand::ShareDeck(deck)) => {
+            if s.local_video.share_live() {
+                stop_mixer_share(s, options, live, control, timeline, ShareEnd::Stop);
+            }
+            super::own_board::start(s, inner.session.clone(), OnStage::Deck(deck), control);
+        }
         Some(CallCommand::BoardAddress(address)) => super::own_board::change_address(s, address),
         Some(CallCommand::StopBoard) => super::own_board::stop(s),
         Some(CallCommand::SetBackground(choice)) => {

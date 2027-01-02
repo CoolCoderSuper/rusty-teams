@@ -241,6 +241,15 @@ pub fn drive_item(drive_id: &str, item_id: &str) -> String {
     )
 }
 
+/// Only beta tells which viewer opens the file.
+pub fn deck(drive_id: &str, item_id: &str) -> String {
+    format!(
+        "{GRAPH}/beta/drives/{}/items/{}?$select=id,name,size,eTag,openWith,sharepointIds,webDavUrl,content.downloadUrl",
+        segment(drive_id),
+        segment(item_id)
+    )
+}
+
 pub fn drive_item_for_color(drive_id: &str, item_id: &str) -> String {
     format!(
         "{}?$select=id,name,eTag,folder,webUrl,parentReference,sharepointIds",

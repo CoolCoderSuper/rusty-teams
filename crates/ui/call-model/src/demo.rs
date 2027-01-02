@@ -739,6 +739,7 @@ fn scene_tick(control: &CallControl, scene: DemoScene, ticks: u32, people: &[Per
                 whiteboard: true,
                 app_id: None,
                 pass_through: None,
+                deck: None,
             })))
         }
         DemoScene::Document if ticks == WHITEBOARD_AT_TICKS => {
@@ -750,6 +751,7 @@ fn scene_tick(control: &CallControl, scene: DemoScene, ticks: u32, people: &[Per
                 whiteboard: false,
                 app_id: None,
                 pass_through: None,
+                deck: None,
             })))
         }
         _ => {}
@@ -1109,6 +1111,7 @@ async fn speak_until_hangup(
                     whiteboard: true,
                     app_id: None,
                     pass_through: None,
+                    deck: None,
                 }))),
                 Some(CallCommand::ShareApp(app)) => control.send(CallUpdate::OwnBoard(Some(ContentShare {
                     session_id: "own-app".into(),
@@ -1118,6 +1121,17 @@ async fn speak_until_hangup(
                     whiteboard: false,
                     app_id: Some(app.app_id),
                     pass_through: None,
+                    deck: None,
+                }))),
+                Some(CallCommand::ShareDeck(deck)) => control.send(CallUpdate::OwnBoard(Some(ContentShare {
+                    session_id: "own-deck".into(),
+                    presenter: None,
+                    subject: deck.name,
+                    url: Some(deck.web_url),
+                    whiteboard: false,
+                    app_id: None,
+                    pass_through: None,
+                    deck: None,
                 }))),
                 Some(CallCommand::StopBoard) => control.send(CallUpdate::OwnBoard(None)),
                 Some(CallCommand::BoardAddress(_)) => {}

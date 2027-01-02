@@ -309,6 +309,7 @@ impl AppState {
 
     pub fn share_meeting_app(&mut self, _cx: &mut Context<Self>) {
         if let Some(app) = self.app_for_stage() {
+            self.drop_waiting_deck();
             self.send_call_command(CallCommand::ShareApp(app));
         }
     }

@@ -421,6 +421,8 @@ pub struct CallModel {
     /// When the meeting or group call itself began, before we joined it.
     pub conversation_started: Option<Instant>,
     pub own_mri: Option<String>,
+    /// What Teams calls this call, the same for everybody in it.
+    pub call_id: Option<String>,
     pub tiles: Vec<Tile>,
     pub screen_sharer: Option<String>,
     pub camera_on: bool,
@@ -531,6 +533,7 @@ impl CallModel {
             connected_since: None,
             conversation_started: None,
             own_mri: None,
+            call_id: None,
             tiles,
             screen_sharer: None,
             camera_on: false,
@@ -704,6 +707,7 @@ impl CallModel {
             }
             CallUpdate::Lobby(lobby) => self.lobby = lobby,
             CallUpdate::OwnIdentity { mri } => self.own_mri = Some(mri),
+            CallUpdate::CallId(id) => self.call_id = Some(id),
             CallUpdate::ScreenShare(sharer) => {
                 self.screen_sharer = sharer;
                 self.content_aside &= self.has_content();
@@ -821,7 +825,7 @@ impl CallModel {
                 self.whiteboard = share;
                 self.content_aside &= self.has_content();
             }
-            CallUpdate::AppNotShared(_) => {}
+            CallUpdate::AppNotShared(_) | CallUpdate::DeckNotShared(_) => {}
             CallUpdate::OwnBoard(share) => {
                 self.own_board = share;
                 self.content_aside &= self.has_content();
@@ -1689,7 +1693,7 @@ impl CallModel {
     /// The board or app for the stage. What somebody else shares goes before the own one.
     pub fn shared_board(&self) -> Option<&ContentShare> {
         let share = self.whiteboard.as_ref().or(self.own_board.as_ref())?;
-        (share.whiteboard || share.app_id.is_some()).then_some(share)
+        (share.whiteboard || share.app_id.is_some() || share.deck.is_some()).then_some(share)
     }
 
     pub fn shows_own_board(&self) -> bool {
@@ -3745,6 +3749,7 @@ mod tests {
             whiteboard: true,
             app_id: None,
             pass_through: None,
+            deck: None,
         };
         model.apply(CallUpdate::Whiteboard(Some(share(
             "8:orgid:ana",
@@ -3809,6 +3814,7 @@ mod tests {
                 whiteboard: true,
                 app_id: None,
                 pass_through: None,
+                deck: None,
             }))
         };
         model.apply(content(Some("8:orgid:ana")));
@@ -3840,6 +3846,7 @@ mod tests {
             whiteboard: false,
             app_id: None,
             pass_through: None,
+            deck: None,
         })));
         assert!(model.has_content());
         assert!(!model.content_share_is_whiteboard());
@@ -3869,6 +3876,7 @@ mod tests {
             whiteboard: false,
             app_id: None,
             pass_through: None,
+            deck: None,
         })));
         assert_eq!(
             model.whiteboard_label().as_deref(),
@@ -3893,6 +3901,7 @@ mod tests {
                 whiteboard: true,
                 app_id: None,
                 pass_through: None,
+                deck: None,
             })));
             assert_eq!(model.content_share_url(), None, "{non_web}");
             assert_eq!(model.whiteboard_url(), None, "{non_web}");

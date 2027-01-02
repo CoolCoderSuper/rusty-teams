@@ -905,6 +905,7 @@ calls:
     whiteboards_meetings_only: Whiteboards gehören zu Besprechungen
     whiteboard_open_failed: Das Whiteboard konnte nicht geöffnet werden
     app_share_failed: "Inhalte aus dieser App konnten nicht freigegeben werden"
+    deck_share_failed: "Die Datei konnte nicht freigegeben werden"
     reaction_failed: Reaktion konnte nicht gesendet werden
     recording_not_started: Die Aufzeichnung hat nicht gestartet
     recording_start_failed: Die Aufzeichnung konnte nicht starten
@@ -1003,6 +1004,7 @@ calls:
     camera_edges_found: "Kanten erkannt"
     whiteboard: "Microsoft Whiteboard"
     whiteboard_detail: "Gemeinsam an einem Whiteboard arbeiten."
+    decks: "PowerPoint Live"
   breakout:
     assign_managers: "Referenten zum Verwalten der Räume zuweisen"
     no_invited_presenters: "Keine der eingeladenen Personen ist Referent. Nur Referenten können Räume verwalten."

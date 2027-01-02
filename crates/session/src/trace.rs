@@ -70,6 +70,7 @@ struct Attempt {
     connections: Vec<String>,
     /// Connects this attempt started that have not ended yet.
     connecting: usize,
+    chain_id: Option<String>,
 }
 
 impl Attempt {
@@ -134,6 +135,15 @@ impl RequestTrace {
 
     pub(crate) fn set_phase(&self, phase: Phase) {
         self.with(|attempt| attempt.phase = phase);
+    }
+
+    pub(crate) fn answered_in_chain(&self, id: String) {
+        self.with(|attempt| attempt.chain_id = Some(id));
+    }
+
+    /// The call that the answer belongs to. Teams can name another one than the request did.
+    pub fn chain_id(&self) -> Option<String> {
+        self.with(|attempt| attempt.chain_id.clone())
     }
 
     pub(crate) fn token(&self, source: String) {

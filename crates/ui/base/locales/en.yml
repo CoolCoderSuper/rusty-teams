@@ -905,6 +905,7 @@ calls:
     whiteboards_meetings_only: Whiteboards belong to meetings
     whiteboard_open_failed: The whiteboard could not be opened
     app_share_failed: "Couldn't share content from this app"
+    deck_share_failed: "We couldn't share the file"
     reaction_failed: Could not send the reaction
     recording_not_started: The recording did not start
     recording_start_failed: The recording could not start
@@ -1003,6 +1004,7 @@ calls:
     camera_edges_found: "Edges detected"
     whiteboard: "Microsoft Whiteboard"
     whiteboard_detail: "Work together on a whiteboard."
+    decks: "PowerPoint Live"
   breakout:
     assign_managers: "Assign presenters to manage rooms"
     no_invited_presenters: "Nobody invited is a presenter. Only presenters can manage rooms."

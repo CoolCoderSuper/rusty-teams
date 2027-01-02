@@ -92,8 +92,10 @@ fn a_call_says_what_teams_says() {
     check("join shared content", join);
     let links = signaling::content_share_links_body(&me, &callbacks);
     check("move shared content to another address", links);
-    let share = signaling::share_content_body(&me, "identifier", &callbacks);
+    let share = signaling::share_content_body(&me, "identifier", None, &callbacks);
     check("share a whiteboard", share);
+    let deck = signaling::share_content_body(&me, "identifier", Some("Plan.pptx"), &callbacks);
+    check("share a PowerPoint file", deck);
     let address = BoardAddress {
         url: "https://app.whiteboard.microsoft.com/meeting".into(),
         pass_through: Some(r#"{"file":1}"#.into()),

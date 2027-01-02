@@ -95,6 +95,7 @@ impl AppState {
             app: app.clone(),
             page,
         });
+        self.drop_waiting_deck();
         self.send_call_command(CallCommand::ShareApp(app));
         Ok(Some(shared))
     }

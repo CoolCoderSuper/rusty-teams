@@ -905,6 +905,7 @@ calls:
     whiteboards_meetings_only: Tabule sú dostupné v rámci schôdzok
     whiteboard_open_failed: Tabuľu sa nepodarilo otvoriť
     app_share_failed: "Nepodarilo sa zdieľať obsah z tejto aplikácie"
+    deck_share_failed: "Nepodarilo sa nám zdieľať súbor"
     reaction_failed: Reakciu sa nepodarilo odoslať
     recording_not_started: Nahrávanie sa nespustilo
     recording_start_failed: Nahrávanie sa nepodarilo spustiť
@@ -1003,6 +1004,7 @@ calls:
     camera_edges_found: "Zistili sa okraje"
     whiteboard: "Microsoft Whiteboard"
     whiteboard_detail: "Spolupracujte na tabuli."
+    decks: "PowerPoint Live"
   breakout:
     assign_managers: "Priradiť prezentujúcich na správu miestností"
     no_invited_presenters: "Nikto z pozvaných nie je prezentujúci. Miestnosti môžu spravovať len prezentujúci."

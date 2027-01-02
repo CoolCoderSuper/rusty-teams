@@ -37,6 +37,11 @@ impl<R: Remote> SyncEngine<R> {
         ))
     }
 
+    /// What PowerPoint Live needs to show the file to everybody in a meeting.
+    pub async fn deck(&self, drive_id: &str, item_id: &str) -> Result<graph::Deck> {
+        self.remote.deck(drive_id, item_id).await
+    }
+
     /// The picker's Home list: every recently opened file with its owner, newest first.
     pub async fn picker_recent(&self) -> Result<Vec<(CloudFile, Option<String>)>> {
         let (files, owners) = self.remote.recent_files_with_owners(RECENT_FETCH).await?;

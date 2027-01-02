@@ -139,6 +139,28 @@ pub enum BoardMessage {
         url: String,
         pass_through: Option<Value>,
     },
+    /// The page of a deck can show it to others now.
+    Picture(DeckPicture),
+    /// The page of a deck signs in to the service for the current slide.
+    SlidesToken {
+        id: u64,
+        renew: bool,
+    },
+}
+
+/// What PowerPoint made of a deck, for everybody who opens it. Its links need no sign-in.
+#[derive(Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeckPicture {
+    pub session_id: String,
+    pub url: String,
+    pub regional_url: Option<String>,
+}
+
+impl std::fmt::Debug for DeckPicture {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("DeckPicture")
+    }
 }
 
 /// What the page that sets up a new tab tells.
@@ -244,12 +266,38 @@ pub fn handle(raw: &str, context: &HostContext) -> Handled {
         Some("sdk") => Request::parse(&envelope)
             .map_or_else(Handled::default, |request| call(&request, context)),
         Some("newWindow") => new_window(&envelope),
+        Some("deck") => Handled {
+            directives: Vec::new(),
+            effect: Some(Effect::Board(BoardMessage::Loaded(
+                envelope["shown"] == true,
+            ))),
+        },
+        Some("deckPicture") => Handled {
+            directives: Vec::new(),
+            effect: serde_json::from_value(envelope["picture"].clone())
+                .ok()
+                .map(|picture| Effect::Board(BoardMessage::Picture(picture))),
+        },
+        Some("deckToken") => Handled {
+            directives: Vec::new(),
+            effect: envelope["id"].as_u64().map(|id| {
+                Effect::Board(BoardMessage::SlidesToken {
+                    id,
+                    renew: envelope["renew"] == true,
+                })
+            }),
+        },
         Some("signInNeeded") => Handled {
             directives: Vec::new(),
             effect: Some(Effect::Failed),
         },
         _ => Handled::default(),
     }
+}
+
+/// The answer to [`BoardMessage::SlidesToken`].
+pub fn slides_token(id: u64, token: Option<&str>) -> Value {
+    json!({"kind": "deckToken", "id": id, "token": token})
 }
 
 fn new_window(envelope: &Value) -> Handled {
@@ -808,6 +856,20 @@ mod tests {
         board.page_host = Some(page_host.into());
         board.web_application_resource = None;
         board
+    }
+
+    #[test]
+    fn the_page_of_a_deck_asks_for_its_own_token_only() {
+        let ask =
+            r#"{"kind":"deckToken","id":3,"renew":true,"resource":"https://graph.microsoft.com"}"#;
+        let handled = handle(ask, &context());
+        assert!(handled.directives.is_empty());
+        let asked = BoardMessage::SlidesToken { id: 3, renew: true };
+        assert_eq!(handled.effect, Some(Effect::Board(asked)));
+        assert_eq!(
+            slides_token(3, Some("t")),
+            json!({"kind": "deckToken", "id": 3, "token": "t"})
+        );
     }
 
     #[test]

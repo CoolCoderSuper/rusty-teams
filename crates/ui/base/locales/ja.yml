@@ -800,6 +800,7 @@ calls:
     whiteboards_meetings_only: ホワイトボードは会議でのみ使えます
     whiteboard_open_failed: ホワイトボードを開けませんでした
     app_share_failed: "このアプリからコンテンツを共有できませんでした"
+    deck_share_failed: "ファイルを共有できませんでした"
     reaction_failed: リアクションを送信できませんでした
     recording_not_started: レコーディングが開始されませんでした
     recording_start_failed: レコーディングを開始できませんでした

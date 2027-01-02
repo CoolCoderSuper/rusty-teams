@@ -322,6 +322,37 @@
         }
       }
     },
+    "share a PowerPoint file": {
+      "source": "calling-pluginless `ADD_CONTENT_SHARING_MODALITY`, subject and identifier from `buildSharingContentDto` of the PPTSharingProvider",
+      "method": "POST",
+      "link": "addModality",
+      "body": {
+        "participants": {
+          "from": {
+            "id": "<string>",
+            "displayName": "<string>",
+            "endpointId": "<string>",
+            "participantId": "<string>",
+            "languageId": "<string>"
+          },
+          "to": "<array>"
+        },
+        "contentSharing": {
+          "identifier": "<string>",
+          "subject": "<string>",
+          "sessionState": "<null>",
+          "sequenceNumber": 1,
+          "links": {
+            "sessionUpdate": "<string>",
+            "sessionEnd": "<string>"
+          }
+        },
+        "links": {
+          "addModalitySuccess": "<string>",
+          "addModalityFailure": "<string>"
+        }
+      }
+    },
     "tell the address of the shared whiteboard": {
       "source": "calling-pluginless `UPDATE_SESSION_STATE_CONTENT_SHARING`, state from `sendSessionUpdate` of the whiteboard session",
       "method": "POST",

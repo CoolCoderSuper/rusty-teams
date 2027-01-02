@@ -905,6 +905,7 @@ calls:
     whiteboards_meetings_only: "Whiteboard는 모임에서만 사용할 수 있습니다"
     whiteboard_open_failed: "Whiteboard를 열지 못했습니다"
     app_share_failed: "이 앱의 콘텐츠를 공유할 수 없습니다"
+    deck_share_failed: "파일을 공유할 수 없습니다"
     reaction_failed: "반응을 보내지 못했습니다"
     recording_not_started: "녹음/녹화가 시작되지 않았습니다"
     recording_start_failed: "녹음/녹화를 시작하지 못했습니다"
@@ -1003,6 +1004,7 @@ calls:
     camera_edges_found: "에지 감지됨"
     whiteboard: "Microsoft Whiteboard"
     whiteboard_detail: "화이트보드에서 함께 작업합니다."
+    decks: "PowerPoint Live"
   breakout:
     assign_managers: "회의실을 관리할 발표자 지정"
     no_invited_presenters: "초대된 사람 중에 발표자가 없습니다. 발표자만 회의실을 관리할 수 있습니다."

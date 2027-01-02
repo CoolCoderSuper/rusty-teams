@@ -1,6 +1,7 @@
 mod client;
 mod cloud_files;
 mod content;
+mod decks;
 mod error;
 mod files;
 mod library;
@@ -18,6 +19,7 @@ mod writes;
 
 pub use client::{BATCH_SIZE, Graph, MESSAGE_PAGE_SIZE};
 pub use cloud_files::{CloudFile, QuickSite};
+pub use decks::Deck;
 pub use error::{Error, Result};
 pub use files::{
     DOWNLOAD_CHUNK_BYTES, DriveFolder, LinkAccess, Recipient, ShareRole, SharedFile,

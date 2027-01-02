@@ -905,6 +905,7 @@ calls:
     whiteboards_meetings_only: Дошки доступні лише в нарадах
     whiteboard_open_failed: Не вдалося відкрити дошку
     app_share_failed: "Не вдалося надати спільний доступ до вмісту з цієї програми"
+    deck_share_failed: "Не вдалося поділитися файлом"
     reaction_failed: Не вдалося надіслати реакцію
     recording_not_started: Запис не розпочався
     recording_start_failed: Не вдалося розпочати запис
@@ -1003,6 +1004,7 @@ calls:
     camera_edges_found: "Виявлено краї"
     whiteboard: "Microsoft Whiteboard"
     whiteboard_detail: "Співпрацюйте на дошці."
+    decks: "PowerPoint наживо"
   breakout:
     assign_managers: "Призначити доповідачів для керування кімнатами"
     no_invited_presenters: "Серед запрошених немає доповідачів. Керувати кімнатами можуть лише доповідачі."

@@ -28,10 +28,12 @@ use crate::app_state::AppState;
 use crate::call::{ActiveCall, CallModel};
 use crate::i18n::{tr, tr_with};
 use crate::theme::{self, ElevatedSurface as _};
+use app_ui_kit::file_badge::file_badge;
 use app_ui_kit::key_stops::{StopScroll, held_key_presses_nothing};
 use app_ui_kit::layout::ISLAND_GAP;
 use app_ui_kit::list_cursor::{RING_WIDTH, TabStop as _};
 use app_ui_kit::spoken::{SpokenControl as _, joined, open_words, read_heading, read_text};
+use state::call::deck::{CloudFile, FileKind};
 
 pub const SHARE_PANEL_TAG: &str = "call-share-panel";
 pub const SHARE_CONFIRM_TAG: &str = "call-share-panel/share";
@@ -59,6 +61,7 @@ const SECTION_HEIGHT: f32 = 32.;
 const LIST_ROW_HEIGHT: f32 = 36.;
 const APP_ICON: f32 = 16.;
 const EMPTY_ICON: f32 = 28.;
+const DECK_ICON: f32 = 20.;
 const WIDE: f32 = 16. / 9.;
 
 type SourceKey = (ShareKind, u64);
@@ -68,6 +71,7 @@ type SourceKey = (ShareKind, u64);
 enum Section {
     Screens,
     Windows,
+    Decks,
     More,
 }
 
@@ -76,6 +80,7 @@ impl Section {
         match self {
             Section::Screens => "call-share-screens",
             Section::Windows => "call-share-windows",
+            Section::Decks => "call-share-decks",
             Section::More => "call-share-more",
         }
     }
@@ -84,7 +89,7 @@ impl Section {
         match self {
             Section::Screens => Some(ShareKind::Screen),
             Section::Windows => Some(ShareKind::Window),
-            Section::More => None,
+            Section::Decks | Section::More => None,
         }
     }
 
@@ -92,6 +97,7 @@ impl Section {
         tr(match self {
             Section::Screens => "calls.share.entire_screen",
             Section::Windows => "calls.share.windows",
+            Section::Decks => "calls.share.decks",
             Section::More => "calls.share.more",
         })
     }
@@ -556,6 +562,7 @@ impl SharePanel {
             .then(|| items(Section::Screens, ShareKind::Screen, false));
         let windows = (self.is_open(Section::Windows) && !no_windows)
             .then(|| items(Section::Windows, ShareKind::Window, shown.as_list));
+        let decks = self.decks(cx);
         let sections = v_flex()
             .w_full()
             .gap(px(8.))
@@ -581,6 +588,11 @@ impl SharePanel {
                         .text_color(theme::text_muted()),
                 )
             })
+            .when(!decks.is_empty(), |list| {
+                let header = self.section_header(Section::Decks, shown, cx);
+                list.child(h_flex().w_full().pt(px(8.)).child(header))
+                    .when(self.is_open(Section::Decks), |list| list.children(decks))
+            })
             .child(h_flex().w_full().pt(px(8.)).child(self.section_header(
                 Section::More,
                 shown,
@@ -603,6 +615,18 @@ impl SharePanel {
                 .p(px(PANEL_PADDING))
                 .child(self.sources_scroll.content(sections)),
         )
+    }
+
+    /// The PowerPoint files that the user opened last.
+    fn decks(&self, cx: &App) -> Vec<AnyElement> {
+        let state = self.app.read(cx);
+        if !state.can_share_deck() {
+            return Vec::new();
+        }
+        let files = state.decks.recent.iter().enumerate();
+        files
+            .map(|(index, file)| deck_row(&self.app, index, file))
+            .collect()
     }
 
     fn preview(&self, shown: &Shown, cx: &mut Context<Self>) -> impl IntoElement {
@@ -767,6 +791,31 @@ fn whiteboard_row(app: &Entity<AppState>) -> impl IntoElement {
         Some(tr("calls.share.whiteboard_detail")),
         move |cx| app.update(cx, |state, cx| state.share_call_board(cx)),
     )
+}
+
+fn deck_row(app: &Entity<AppState>, index: usize, file: &CloudFile) -> AnyElement {
+    let (app, shared) = (app.clone(), file.clone());
+    h_flex()
+        .id(("call-share-deck", index))
+        .debug_selector(move || format!("{SHARE_PANEL_TAG}/deck-{index}"))
+        .w_full()
+        .h(px(LIST_ROW_HEIGHT))
+        .flex_none()
+        .px(px(CARD_PADDING))
+        .gap(px(8.))
+        .items_center()
+        .rounded(px(PICTURE_RADIUS))
+        .text_size(theme::text_body())
+        .hover(|row| row.bg(theme::popup_hover()))
+        .cursor_pointer()
+        .tab_stop_with_ring_inside()
+        .button_named(file.name.clone())
+        .on_press(move |_, _, cx| {
+            app.update(cx, |state, cx| state.share_deck(shared.clone(), cx));
+        })
+        .child(file_badge(FileKind::PowerPoint, DECK_ICON))
+        .child(div().flex_1().min_w_0().truncate().child(file.name.clone()))
+        .into_any_element()
 }
 
 /// A switch with its label.

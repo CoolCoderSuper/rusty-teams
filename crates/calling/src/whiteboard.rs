@@ -1,6 +1,6 @@
 use base64::Engine as _;
 use serde_json::Value;
-use session::trusted_url::{MICROSOFT_HOSTS, trusted_https_url};
+use session::trusted_url::{HostRule, MICROSOFT_HOSTS, trusted_https_url};
 use session::{Method, Request, SPACES, Scope, Session};
 use url::Url;
 
@@ -41,6 +41,55 @@ pub struct ContentShare {
     pub app_id: Option<String>,
     /// What the page of a board gets with its address, as JSON.
     pub pass_through: Option<String>,
+    /// A PowerPoint file that can be drawn here.
+    pub deck: Option<SharedDeck>,
+}
+
+/// The PowerPoint file of somebody else. Its links open the file without a sign-in, so they never
+/// go to a log.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SharedDeck {
+    pub item_id: String,
+    pub name: String,
+    pub size: u64,
+    pub etag: String,
+    pub download_url: String,
+    pub viewer_url: String,
+    pub font_catalog_url: Option<String>,
+    pub picture_url: Option<String>,
+}
+
+impl std::fmt::Debug for SharedDeck {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("SharedDeck")
+            .field("size", &self.size)
+            .finish_non_exhaustive()
+    }
+}
+
+const VIEWER_HOSTS: [HostRule; 1] = [HostRule::Domain("officeapps.live.com")];
+
+/// Whoever shares the deck chose its links. The viewer is a page in our window, so only the one of
+/// Microsoft is taken.
+fn shared_deck(content: &Value) -> Option<SharedDeck> {
+    let text = |key: &str| {
+        let value = content[key].as_str().filter(|value| !value.is_empty());
+        value.map(str::to_owned)
+    };
+    let on_viewer = |key: &str| {
+        let url = trusted_https_url(content[key].as_str()?, &VIEWER_HOSTS)?;
+        Some(url.to_string())
+    };
+    Some(SharedDeck {
+        item_id: text("id").unwrap_or_default(),
+        name: text("name")?,
+        size: content["fileSize"].as_u64().unwrap_or(1),
+        etag: text("etag").unwrap_or_default(),
+        download_url: text("fileGetUrl").filter(|url| is_web_url(url))?,
+        viewer_url: on_viewer("wacUrl")?,
+        font_catalog_url: text("customFontCatalogUrl"),
+        picture_url: on_viewer("snapPresentationUrl"),
+    })
 }
 
 impl ContentShare {
@@ -114,6 +163,44 @@ pub struct StageApp {
     pub app_id: String,
     pub name: String,
     pub url: String,
+}
+
+/// A PowerPoint file for everybody in the meeting. Its links open the file without a sign-in, so
+/// they never go to a log.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StageDeck {
+    /// New for each share, for [`crate::CallUpdate::DeckNotShared`].
+    pub share_id: String,
+    pub item_id: String,
+    pub name: String,
+    pub web_url: String,
+    /// Empty when the file has none.
+    pub web_dav_url: String,
+    pub download_url: String,
+    pub size: u64,
+    pub etag: String,
+    pub site_id: String,
+    pub unique_id: String,
+    pub font_catalog_url: Option<String>,
+    pub viewer_url: String,
+    pub script_url: String,
+    /// The picture of the file that PowerPoint made for this share.
+    pub snapshot: DeckSnapshot,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct DeckSnapshot {
+    pub session_id: String,
+    pub url: String,
+    pub regional_url: Option<String>,
+}
+
+impl std::fmt::Debug for StageDeck {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("StageDeck")
+            .field("size", &self.size)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Teams names the app behind the thread: `<thread>|<app>`.
@@ -218,6 +305,9 @@ pub fn content_share(body: &Value) -> Option<ContentShare> {
         whiteboard,
         app_id: app.and_then(shared_app),
         pass_through: pass_through(state),
+        deck: (content.as_ref())
+            .filter(|_| kind == Some(POWERPOINT))
+            .and_then(shared_deck),
     })
 }
 
@@ -452,6 +542,39 @@ pub fn app_identifier(app: &StageApp, target: &MeetingTarget) -> String {
         "url": app.url,
         "loaderLabel": app.name,
         "messageId": target.message_id.as_deref().unwrap_or(MEETING_MESSAGE_ID),
+    });
+    base64::engine::general_purpose::STANDARD.encode(content.to_string())
+}
+
+const CELL_STORAGE: &str = "/_vti_bin/cellstorage.svc/CellStorageService";
+
+/// What everybody else's PowerPoint needs to draw the deck (`buildSharingContentDto`).
+pub fn deck_identifier(deck: &StageDeck, correlation_id: &str) -> String {
+    let canonical =
+        (!deck.web_dav_url.is_empty()).then(|| format!("{}{CELL_STORAGE}", deck.web_dav_url));
+    let content = serde_json::json!({
+        "type": POWERPOINT,
+        "id": deck.item_id,
+        "name": deck.name,
+        "url": deck.web_url,
+        "webUrl": deck.web_url,
+        "fileGetUrl": deck.download_url,
+        "canonicalFileUrl": canonical,
+        "customFontCatalogUrl": deck.font_catalog_url,
+        "majorVersion": 1,
+        "fileSize": deck.size,
+        "etag": deck.etag,
+        "siteId": deck.site_id,
+        "listItemUniqueId": deck.unique_id,
+        "wacUrl": deck.viewer_url,
+        "bootstrapperUrl": deck.script_url,
+        "correlationId": correlation_id,
+        "contentBundleUrl": "dummy-url",
+        "isPresentationUrlEnabledForPresenter": false,
+        "snapPresentationUrl": deck.snapshot.url,
+        "podsUrl": deck.snapshot.regional_url,
+        "snapSessionId": deck.snapshot.session_id,
+        "snapPresentationUrlCreationTime": chrono::Utc::now().timestamp_millis(),
     });
     base64::engine::general_purpose::STANDARD.encode(content.to_string())
 }
@@ -911,6 +1034,48 @@ mod tests {
         let named = base64::engine::general_purpose::STANDARD.encode(told.to_string());
         let share = content_share(&body(named)).unwrap();
         assert_eq!(share.app_id.as_deref(), Some("app-2"));
+    }
+
+    #[test]
+    fn a_deck_is_told_like_teams_does_and_read_back() {
+        let deck = StageDeck {
+            share_id: "share".into(),
+            item_id: "item".into(),
+            name: "Plans.pptx".into(),
+            web_url: "https://files.example/Plans.pptx".into(),
+            web_dav_url: "https://contoso.example/deck".into(),
+            download_url: "https://files.example/download".into(),
+            size: 42,
+            etag: "etag".into(),
+            site_id: "site".into(),
+            unique_id: "unique".into(),
+            font_catalog_url: None,
+            viewer_url: "https://euc-powerpoint.officeapps.live.com/p/".into(),
+            script_url: "https://script.example/boot.js".into(),
+            snapshot: DeckSnapshot {
+                session_id: "snap".into(),
+                url: "https://viewer.example/snap".into(),
+                regional_url: None,
+            },
+        };
+        assert!(!format!("{deck:?}").contains("https"), "no link in a log");
+        let identifier = deck_identifier(&deck, "correlation");
+        assert!(is_deck(&json!(identifier)));
+        let told = shared_content(&identifier).unwrap();
+        assert_eq!(told["snapPresentationUrl"], "https://viewer.example/snap");
+        assert_eq!(told["correlationId"], "correlation");
+        let share = content_share(&json!({"identifier": identifier})).unwrap();
+        assert_eq!(share.subject, "Plans.pptx");
+        assert_eq!(share.url.as_deref(), Some(deck.web_url.as_str()));
+        assert!(!share.whiteboard && share.app_id.is_none());
+        let shared = share.deck.expect("it can be drawn here");
+        assert_eq!(shared.viewer_url, deck.viewer_url);
+        assert_eq!(shared.picture_url, None, "not a page of Microsoft");
+        assert!(!format!("{shared:?}").contains("https"), "no link in a log");
+
+        let mut foreign = told;
+        foreign["wacUrl"] = json!("https://viewer.example/p/");
+        assert_eq!(shared_deck(&foreign), None);
     }
 
     #[test]

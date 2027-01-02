@@ -160,5 +160,6 @@ Statuses: `proposed`, `accepted`, `superseded`.
 | [0151](0151-personal-tokens-in-the-app.md) | The access tokens of a personal account may be in the memory of the app, so that its browser can sleep; the refresh token stays in the page |
 | [0152](0152-agent-source-without-gpui.md) | What agents read and change lives in a crate without GPUI; what it needs from the app comes through a trait |
 | [0153](0153-agent-runs-read-their-own-chat.md) | An agent run reads only the chat it was started from; a switch per action gives it all allowed chats |
+| [0154](0154-powerpoint-live.md) | Microsoft's own script draws a PowerPoint Live deck; the page gets a token only for the service of the current slide |
 
 Records `0001` to `0021` are the decisions already shipped. `0024` to `0031` and `0033` are proposed. `0027` supersedes `0006`. `0041` is proposed to supersede `0017`. `0032` replaces the "no rename" line of `0013`. `0042` extends `0022` to macOS. `0059` stops the idle managed browser after parking. `0045` changes how `0003` talks to a Chromium browser. `0046` replaces the device track processing of `0027`. `0053` is proposed to supersede `0036`. `0001` follows Daniel's call-window note in `GUARDRAILS.md`. `0025` and `0031` are proposed for [#169](https://github.com/danieldaeschle/rusty-teams/issues/169).

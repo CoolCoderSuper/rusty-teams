@@ -6,6 +6,7 @@ pub mod calendar;
 pub mod caption_attribution;
 pub mod chat_call;
 pub mod consult;
+pub mod deck;
 pub mod device_name;
 pub mod end_actions;
 pub mod features;

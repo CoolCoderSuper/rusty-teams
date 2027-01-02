@@ -6,7 +6,7 @@ use std::future::Future;
 
 use app_base::open_link::open_url;
 use app_base::task_dialog::sdk::{
-    self, BoardMessage, Effect, HostContext, LiveShareCall, SetupMessage, StageCall,
+    self, BoardMessage, DeckPicture, Effect, HostContext, LiveShareCall, SetupMessage, StageCall,
 };
 use app_ui_kit::spinner::spinner;
 use gpui_kit::*;
@@ -25,6 +25,8 @@ pub enum WebBoardEvent {
         url: String,
         pass_through: Option<String>,
     },
+    /// The page of a deck can show it to others now.
+    Picture(DeckPicture),
     /// The page that sets up a new tab told something.
     Setup(SetupMessage),
     /// The page did not start or did not load.
@@ -140,6 +142,12 @@ impl WebBoard {
         match message {
             BoardMessage::Ready => cx.emit(WebBoardEvent::Ready),
             BoardMessage::Loaded(true) => {}
+            BoardMessage::Picture(picture) => cx.emit(WebBoardEvent::Picture(picture)),
+            BoardMessage::SlidesToken { id, renew } => {
+                let asking =
+                    (self.app).update(cx, |state, cx| state.answer_slides_token(id, renew, cx));
+                self.pass_on(asking, cx);
+            }
             BoardMessage::Loaded(false) => self.fail(cx),
             BoardMessage::Address { url, pass_through } => cx.emit(WebBoardEvent::Address {
                 url,

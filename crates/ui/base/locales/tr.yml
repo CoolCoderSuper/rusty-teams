@@ -905,6 +905,7 @@ calls:
     whiteboards_meetings_only: "Beyaz tahta yalnızca toplantılarda kullanılabilir"
     whiteboard_open_failed: Beyaz tahta açılamadı
     app_share_failed: "Bu uygulamadaki içerik paylaşılamadı"
+    deck_share_failed: "Dosyayı paylaşamadık"
     reaction_failed: Tepki gönderilemedi
     recording_not_started: Kayıt başlamadı
     recording_start_failed: Kayıt başlatılamadı
@@ -1003,6 +1004,7 @@ calls:
     camera_edges_found: "Kenarlar algılandı"
     whiteboard: "Microsoft Whiteboard"
     whiteboard_detail: "Birlikte beyaz tahtada çalışın."
+    decks: "PowerPoint Canlı"
   breakout:
     assign_managers: "Odaları yönetmek için sunucu ata"
     no_invited_presenters: "Davet edilenler arasında sunucu yok. Odaları yalnızca sunucular yönetebilir."

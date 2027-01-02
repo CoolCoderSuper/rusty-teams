@@ -410,6 +410,7 @@ fn describe(command: &CallCommand) -> Option<(&'static str, String)> {
         OpenWhiteboard { .. } => ("whiteboard", "open".to_owned()),
         ShareBoard { .. } => ("whiteboard", "share".to_owned()),
         ShareApp(_) => ("app", "share".to_owned()),
+        ShareDeck(_) => ("deck", "share".to_owned()),
         StopBoard => ("whiteboard", "stop sharing".to_owned()),
         Hangup => ("hangup", "local".to_owned()),
         _ => return None,

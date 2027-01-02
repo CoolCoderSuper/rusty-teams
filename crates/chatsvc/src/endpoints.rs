@@ -55,6 +55,10 @@ const CHATSVC_SERVICE_HOSTS: [HostRule; 8] = [
     HostRule::Domain("ng.msg.teams.microsoft.us"),
 ];
 
+/// What the service for the current slide wants a token for (`authResourceUri`).
+pub const SLIDES_RESOURCE: &str = "https://officevoicefrontdoor.officeapps.live.com";
+const SLIDES_HOSTS: [HostRule; 1] = [HostRule::Domain("officeapps.live.com")];
+
 /// Registrar URLs come from `calling_registrarUrl` and may sit on a regional Teams host.
 const REGISTRAR_HOSTS: [HostRule; 8] = [
     HostRule::Exact("teams.cloud.microsoft"),
@@ -86,6 +90,8 @@ pub struct ServiceEndpoints {
     pub presence: PresenceEndpoint,
     /// The service behind the automatic work location.
     pub location: Option<String>,
+    /// Where everybody in a meeting gets the current slide of a PowerPoint Live deck.
+    pub slides: Option<String>,
     pub trouter_host: Option<String>,
     /// Validated origin of the Teams tab (`location.origin`), set once `region_gtms.js` succeeds.
     /// `None` until discovery runs, so native callers never guess a commercial host for sovereign tabs.
@@ -106,6 +112,7 @@ impl Default for ServiceEndpoints {
             conversation_service_url: DEFAULT_CONVERSATION_SERVICE.to_owned(),
             presence: PresenceEndpoint::default(),
             location: None,
+            slides: None,
             trouter_host: None,
             authz_origin: None,
         }
@@ -218,6 +225,7 @@ struct DiscoveredFields {
     conversation_service_url: Option<DiscoveredUrl>,
     presence: Option<PresenceEndpoint>,
     location: Option<String>,
+    slides: Option<String>,
     trouter_host: Option<String>,
     authz_origin: Option<String>,
     copilot_licence: Option<bool>,
@@ -265,6 +273,7 @@ impl DiscoveredFields {
             ),
             presence: previous.presence.clone().or(self.presence),
             location: self.location.or_else(|| previous.location.clone()),
+            slides: self.slides.or_else(|| previous.slides.clone()),
             trouter_host: previous.trouter_host.clone().or(self.trouter_host),
             authz_origin: previous.authz_origin.clone().or(self.authz_origin),
             copilot_licence: self.copilot_licence.or(previous.copilot_licence),
@@ -291,6 +300,7 @@ impl DiscoveredFields {
                 .unwrap_or(defaults.conversation_service_url),
             presence: self.presence.unwrap_or(defaults.presence),
             location: self.location,
+            slides: self.slides,
             trouter_host: self.trouter_host,
             authz_origin: self.authz_origin,
         }
@@ -584,8 +594,12 @@ fn discover_from_region_gtms(gtms: &Value) -> Option<DiscoveredFields> {
     let location =
         str_field("iC3LocationService").and_then(|raw| clean_service_url(raw, &TEAMS_FRONT_HOSTS));
 
+    let slides =
+        str_field("powerPointStateService").and_then(|raw| clean_service_url(raw, &SLIDES_HOSTS));
+
     let fields = DiscoveredFields {
         location,
+        slides,
         middle_tier,
         csa,
         chatsvc,
@@ -791,6 +805,20 @@ mod tests {
             endpoints.rewrite_url("https://graph.microsoft.com/v1.0/me"),
             "https://graph.microsoft.com/v1.0/me"
         );
+    }
+
+    #[test]
+    fn the_slides_only_come_from_the_office_service() {
+        let slides = |address: &str| {
+            let gtms = json!({
+                "middleTier": "https://teams.cloud.microsoft/api/mt/part/emea-02",
+                "powerPointStateService": address,
+            });
+            from_region_gtms(&gtms).unwrap().slides
+        };
+        let region = "https://euc.pptservicescast.officeapps.live.com";
+        assert_eq!(slides(region).as_deref(), Some(region));
+        assert_eq!(slides("https://slides.example.com"), None);
     }
 
     #[test]

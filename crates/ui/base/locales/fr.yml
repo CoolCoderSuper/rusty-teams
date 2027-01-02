@@ -905,6 +905,7 @@ calls:
     whiteboards_meetings_only: Les tableaux blancs appartiennent aux réunions
     whiteboard_open_failed: "Impossible d'ouvrir le tableau blanc"
     app_share_failed: "Impossible de partager du contenu à partir de cette application"
+    deck_share_failed: "Nous n’avons pas pu partager le fichier"
     reaction_failed: "Impossible d'envoyer la réaction"
     recording_not_started: "L'enregistrement n'a pas démarré"
     recording_start_failed: "Impossible de démarrer l'enregistrement"
@@ -1003,6 +1004,7 @@ calls:
     camera_edges_found: "Bordures détectées"
     whiteboard: "Microsoft Whiteboard"
     whiteboard_detail: "Travaillez ensemble sur un tableau blanc."
+    decks: "PowerPoint Live"
   breakout:
     assign_managers: "Affecter des présentateurs à la gestion des salles"
     no_invited_presenters: "Aucune personne invitée n'est présentateur. Seuls les présentateurs peuvent gérer les salles."

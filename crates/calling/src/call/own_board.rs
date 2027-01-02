@@ -11,7 +11,7 @@ use crate::signaling::{
     share_content_body,
 };
 use crate::trouter_events::find_key;
-use crate::whiteboard::{self, BoardAddress, ContentShare, StageApp};
+use crate::whiteboard::{self, BoardAddress, ContentShare, StageApp, StageDeck};
 
 /// `addModalityTimeoutSec` in the web client.
 const START_TIMEOUT: Duration = Duration::from_secs(40);
@@ -32,16 +32,37 @@ enum Message {
 }
 
 /// What everybody in the meeting gets on the stage.
+#[derive(Clone)]
 pub(super) enum OnStage {
     Board { title: String },
     App(StageApp),
+    Deck(Box<StageDeck>),
 }
 
 impl OnStage {
+    fn same_as(&self, other: &OnStage) -> bool {
+        match (self, other) {
+            (OnStage::Board { .. }, OnStage::Board { .. }) => true,
+            (OnStage::App(one), OnStage::App(other)) => one == other,
+            // Each share of a deck has its own snapshot.
+            _ => false,
+        }
+    }
+
+    /// For what waits to hear that it is shared.
+    fn not_shared(self) -> Option<CallUpdate> {
+        match self {
+            OnStage::Board { .. } => None,
+            OnStage::App(app) => Some(CallUpdate::AppNotShared(app)),
+            OnStage::Deck(deck) => Some(CallUpdate::DeckNotShared(deck.share_id)),
+        }
+    }
+
     fn failed_notice(&self) -> &'static str {
         match self {
             OnStage::Board { .. } => WHITEBOARD_OPEN_FAILED_NOTICE,
             OnStage::App(_) => APP_SHARE_FAILED_NOTICE,
+            OnStage::Deck(_) => DECK_SHARE_FAILED_NOTICE,
         }
     }
 
@@ -49,14 +70,14 @@ impl OnStage {
         match self {
             OnStage::Board { .. } => WHITEBOARDS_MEETINGS_ONLY_NOTICE,
             OnStage::App(_) => APP_SHARE_FAILED_NOTICE,
+            OnStage::Deck(_) => DECK_SHARE_FAILED_NOTICE,
         }
     }
 }
 
-/// The board or app that we share. It ends when this goes away or when Teams ends it.
+/// The board, app or deck that we share. It ends when this goes away or when Teams ends it.
 pub(super) struct OwnBoard {
-    /// `None` is a whiteboard.
-    app: Option<StageApp>,
+    what: OnStage,
     /// What this one replaces. It still needs Teams' answers to end itself.
     before: Option<Box<OwnBoard>>,
     messages: UnboundedSender<Message>,
@@ -97,16 +118,12 @@ pub(super) fn start(
 ) {
     let Some(target) = s.meeting_target.clone() else {
         control.send(CallUpdate::Notice(what.meetings_only_notice().into()));
-        if let OnStage::App(app) = what {
-            control.send(CallUpdate::AppNotShared(app));
+        if let Some(update) = what.not_shared() {
+            control.send(update);
         }
         return;
     };
-    let app = match &what {
-        OnStage::App(app) => Some(app.clone()),
-        OnStage::Board { .. } => None,
-    };
-    let before = s.own_board.take_if(|board| board.app != app);
+    let before = s.own_board.take_if(|board| !board.what.same_as(&what));
     if is_shared(s) {
         return;
     }
@@ -114,7 +131,7 @@ pub(super) fn start(
     let correlation_id = uuid::Uuid::new_v4().to_string();
     let replaced = before.as_ref().map(|board| board.messages.clone());
     s.own_board = Some(OwnBoard {
-        app,
+        what: what.clone(),
         before: before.map(Box::new),
         messages,
         correlation_id: correlation_id.clone(),
@@ -205,8 +222,8 @@ impl Share {
             return;
         };
         if !self.start(shared, &what, &mut inbox).await {
-            if let OnStage::App(app) = what {
-                let _ = self.updates.send(CallUpdate::AppNotShared(app));
+            if let Some(update) = what.not_shared() {
+                let _ = self.updates.send(update);
             }
             return;
         }
@@ -241,6 +258,7 @@ impl Share {
             whiteboard: false,
             app_id: None,
             pass_through: None,
+            deck: None,
         };
         let identifier = match what {
             OnStage::Board { title } => {
@@ -262,6 +280,11 @@ impl Share {
                 share.app_id = Some(app.app_id.clone());
                 whiteboard::app_identifier(app, &self.target)
             }
+            OnStage::Deck(deck) => {
+                share.subject = deck.name.clone();
+                share.url = Some(deck.web_url.clone());
+                whiteboard::deck_identifier(deck, &self.correlation_id)
+            }
         };
         Some((share, identifier))
     }
@@ -273,7 +296,10 @@ impl Share {
         what: &OnStage,
         inbox: &mut UnboundedReceiver<Message>,
     ) -> bool {
-        let body = share_content_body(&self.remote.participant, &identifier, &self.callbacks);
+        // Teams names only a deck here (`dtoToSubject`).
+        let subject = matches!(what, OnStage::Deck(_)).then_some(share.subject.as_str());
+        let me = &self.remote.participant;
+        let body = share_content_body(me, &identifier, subject, &self.callbacks);
         let asked = (self.remote.signaling)
             .share_content(&self.remote.conversation, &self.correlation_id, body)
             .await;
@@ -366,7 +392,9 @@ mod tests {
     fn a_board_ends_when_the_roster_drops_it_but_not_before_it_was_listed() {
         let (messages, mut inbox) = unbounded_channel();
         let mut board = OwnBoard {
-            app: None,
+            what: OnStage::Board {
+                title: String::new(),
+            },
             before: None,
             messages,
             correlation_id: "ours".into(),
@@ -387,7 +415,9 @@ mod tests {
         let board = |before| {
             let (messages, inbox) = unbounded_channel();
             let board = OwnBoard {
-                app: None,
+                what: OnStage::Board {
+                    title: String::new(),
+                },
                 before,
                 messages,
                 correlation_id: String::new(),

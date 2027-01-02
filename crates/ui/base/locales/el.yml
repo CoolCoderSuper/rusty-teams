@@ -905,6 +905,7 @@ calls:
     whiteboards_meetings_only: Οι λευκοί πίνακες είναι διαθέσιμοι μόνο σε συσκέψεις
     whiteboard_open_failed: Δεν ήταν δυνατό το άνοιγμα του λευκού πίνακα
     app_share_failed: "Δεν ήταν δυνατή η κοινή χρήση περιεχομένου από αυτήν την εφαρμογή"
+    deck_share_failed: "Δεν ήταν δυνατή η κοινοποίηση του αρχείου"
     reaction_failed: Δεν ήταν δυνατή η αποστολή της αντίδρασης
     recording_not_started: Η εγγραφή δεν ξεκίνησε
     recording_start_failed: Δεν ήταν δυνατή η έναρξη εγγραφής
@@ -1003,6 +1004,7 @@ calls:
     camera_edges_found: "Εντοπισμένες ακμές"
     whiteboard: "Microsoft Whiteboard"
     whiteboard_detail: "Συνεργαστείτε σε έναν πίνακα."
+    decks: "PowerPoint Live"
   breakout:
     assign_managers: "Ανάθεση διαχείρισης αιθουσών σε παρουσιαστές"
     no_invited_presenters: "Κανείς από τους προσκεκλημένους δεν είναι παρουσιαστής. Μόνο οι παρουσιαστές μπορούν να διαχειρίζονται αίθουσες."

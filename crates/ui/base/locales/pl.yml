@@ -905,6 +905,7 @@ calls:
     whiteboards_meetings_only: Tablice należą do spotkań
     whiteboard_open_failed: Nie udało się otworzyć tablicy
     app_share_failed: "Nie można udostępnić zawartości z tej aplikacji"
+    deck_share_failed: "Nie można udostępnić pliku"
     reaction_failed: Nie udało się wysłać reakcji
     recording_not_started: Nagrywanie się nie rozpoczęło
     recording_start_failed: Nie udało się rozpocząć nagrywania
@@ -1003,6 +1004,7 @@ calls:
     camera_edges_found: "Wykryto krawędzie"
     whiteboard: "Microsoft Whiteboard"
     whiteboard_detail: "Wspólnie pracujcie na tablicy."
+    decks: "PowerPoint Live"
   breakout:
     assign_managers: "Przypisz prezenterów do zarządzania pokojami"
     no_invited_presenters: "Żadna z zaproszonych osób nie jest prezenterem. Tylko prezenterzy mogą zarządzać pokojami."

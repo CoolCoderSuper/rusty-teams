@@ -905,6 +905,7 @@ calls:
     whiteboards_meetings_only: الألواح البيضاء مخصصة للاجتماعات
     whiteboard_open_failed: تعذّر فتح اللوحة البيضاء
     app_share_failed: "تعذر مشاركة المحتوى من هذا التطبيق"
+    deck_share_failed: "تعذرت مشاركة الملف"
     reaction_failed: تعذّر إرسال التفاعل
     recording_not_started: لم يبدأ التسجيل
     recording_start_failed: تعذّر بدء التسجيل
@@ -1003,6 +1004,7 @@ calls:
     camera_edges_found: "تم الكشف عن الحافة"
     whiteboard: "Microsoft Whiteboard"
     whiteboard_detail: "اعملوا معاً على لوح معلومات."
+    decks: "PowerPoint مباشر"
   breakout:
     assign_managers: "تعيين مقدّمين لإدارة الغرف"
     no_invited_presenters: "لا يوجد مقدّم بين المدعوين. يمكن للمقدّمين فقط إدارة الغرف."

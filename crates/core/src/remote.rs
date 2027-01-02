@@ -688,6 +688,10 @@ pub trait Remote {
         Err(Error::Unsupported("reading a file as HTML"))
     }
 
+    async fn deck(&self, _drive_id: &str, _item_id: &str) -> Result<graph::Deck> {
+        Err(Error::Unsupported("PowerPoint Live"))
+    }
+
     async fn resolve_drive_item(&self, _drive_id: &str, _item_id: &str) -> Result<SharedFile> {
         Err(Error::Unsupported("resolving a drive item"))
     }
@@ -2384,6 +2388,10 @@ impl Remote for Graph {
 
     async fn shared_file_as_html(&self, open_url: &str) -> Result<String> {
         Ok(Graph::shared_file_as_html(self, open_url).await?)
+    }
+
+    async fn deck(&self, drive_id: &str, item_id: &str) -> Result<graph::Deck> {
+        Ok(Graph::deck(self, drive_id, item_id).await?)
     }
 
     async fn resolve_drive_item(&self, drive_id: &str, item_id: &str) -> Result<SharedFile> {

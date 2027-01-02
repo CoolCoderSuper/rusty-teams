@@ -905,6 +905,7 @@ calls:
     whiteboards_meetings_only: Le lavagne sono disponibili solo nelle riunioni
     whiteboard_open_failed: Impossibile aprire la lavagna
     app_share_failed: "Non è stato possibile condividere il contenuto di questa app"
+    deck_share_failed: "Non è stato possibile condividere il file"
     reaction_failed: Impossibile inviare la reazione
     recording_not_started: La registrazione non è stata avviata
     recording_start_failed: Impossibile avviare la registrazione
@@ -1003,6 +1004,7 @@ calls:
     camera_edges_found: "Bordi rilevati"
     whiteboard: "Microsoft Whiteboard"
     whiteboard_detail: "Lavora insieme su una lavagna."
+    decks: "PowerPoint Live"
   breakout:
     assign_managers: "Assegna relatori per gestire le stanze"
     no_invited_presenters: "Nessuna persona invitata è relatore. Solo i relatori possono gestire le stanze."

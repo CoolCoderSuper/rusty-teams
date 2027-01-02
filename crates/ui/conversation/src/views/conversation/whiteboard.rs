@@ -100,10 +100,10 @@ impl ConversationView {
         };
         let app = self.app.clone();
         let engine = app.read(cx).engine.clone();
-        let page = async move { shared_board_page(engine?, &board, None).await };
+        let page = async move { shared_board_page(engine?, None, &board, None).await };
         let page = cx.new(|cx| WebBoard::new(app, page, window, cx));
         let events = cx.subscribe(&page, |this, _, event, cx| match event {
-            WebBoardEvent::Ready | WebBoardEvent::Setup(_) => {}
+            WebBoardEvent::Ready | WebBoardEvent::Setup(_) | WebBoardEvent::Picture(_) => {}
             WebBoardEvent::Address { url, .. } => this.keep_board_address(url.clone()),
             WebBoardEvent::Failed => this.leave_board_for_browser(cx),
         });

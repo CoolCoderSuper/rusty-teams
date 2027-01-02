@@ -733,6 +733,7 @@ pub(super) async fn prepare(
             conversation
         }
         (None, Some((notification, attached))) => {
+            signaling.belongs_to_call(&notification.call_id);
             // One-to-one pushes can carry the caller's MRI as groupChat.threadId; keep that out
             // of meeting_chat so people_thread still resolves the 1:1 thread cleanly.
             let notification_thread = notification.thread_id.clone().filter(|thread| {
@@ -888,6 +889,7 @@ pub(super) async fn prepare(
             ));
         }
     };
+    control.send(CallUpdate::CallId(signaling.chain_id()));
     let remote = live.remote.clone().expect("remote call set above");
     if let Some(clicked) = clicked {
         let now = Box::pin(wait_for_click(control, &mut callbacks, clicked, timeline)).await?;

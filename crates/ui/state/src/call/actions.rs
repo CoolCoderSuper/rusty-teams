@@ -1013,6 +1013,7 @@ impl AppState {
             CallUpdate::AppNotShared(app) => return self.app_not_shared(call_id, app),
             _ => {}
         }
+        self.follow_own_deck(call_id, &update);
         if let CallUpdate::Cameras(cameras) = &update {
             self.adopt_camera_list(cameras);
         }
@@ -1649,6 +1650,7 @@ impl AppState {
     }
 
     pub fn start_call_share(&mut self, source: ShareSource, _cx: &mut Context<Self>) {
+        self.drop_waiting_deck();
         self.send_share_sound_after_once();
         let camera_on = (self.call.as_ref()).is_some_and(|call| call.model.camera_on);
         if source.kind == ShareKind::Camera && camera_on {
@@ -1660,12 +1662,16 @@ impl AppState {
     pub fn start_portal_share(&mut self, kind: ShareKind, _cx: &mut Context<Self>) {
         self.diagnostics
             .record(format!("calls: start_portal_share {kind:?}"));
+        self.drop_waiting_deck();
         self.send_share_sound_after_once();
         self.send_call_command(CallCommand::StartPortalShare(kind));
     }
 
-    pub fn stop_call_share(&mut self, _cx: &mut Context<Self>) {
+    pub fn stop_call_share(&mut self, cx: &mut Context<Self>) {
         self.diagnostics.record("calls: stop_call_share");
+        if self.end_own_deck(cx) {
+            return;
+        }
         let board = (self.call.as_ref()).is_some_and(|call| call.model.own_board.is_some());
         self.send_call_command(if board {
             CallCommand::StopBoard
@@ -3346,7 +3352,7 @@ fn live_matches_target(live: &LiveMeeting, target: &MeetingTarget) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
@@ -3420,7 +3426,7 @@ mod tests {
         assert_eq!(control.try_recv_command(), Some(CallCommand::Hangup));
     }
 
-    fn app_with_commands(
+    pub fn app_with_commands(
         cx: &mut TestAppContext,
         model: CallModel,
         conversation_id: Option<&str>,
@@ -3444,7 +3450,7 @@ mod tests {
         (app, control)
     }
 
-    fn live_meeting(can_end: bool) -> CallModel {
+    pub fn live_meeting(can_end: bool) -> CallModel {
         let mut model = CallModel::meeting("Standup", can_end);
         model.apply(CallUpdate::State(CallState::Connected {
             since: Instant::now(),
@@ -5494,6 +5500,7 @@ mod tests {
                         whiteboard: true,
                         app_id: None,
                         pass_through: None,
+                        deck: None,
                     })),
                     cx,
                 );
@@ -5521,6 +5528,7 @@ mod tests {
                 whiteboard: true,
                 app_id: None,
                 pass_through: Some("{}".into()),
+                deck: None,
             }))
         };
         let board = "https://app.whiteboard.microsoft.com/meeting?embed=1";
@@ -5581,6 +5589,7 @@ mod tests {
                     whiteboard: false,
                     app_id: Some(polls.app_id.clone()),
                     pass_through: None,
+                    deck: None,
                 };
                 state.apply_call_update(7, CallUpdate::OwnBoard(Some(share)), cx);
                 assert!(state.is_on_stage(&polls));
@@ -5669,6 +5678,7 @@ mod tests {
             whiteboard: false,
             app_id: Some(told[0].app_id.clone()),
             pass_through: None,
+            deck: None,
         };
         let is_shared = app.update(cx, |state, cx| {
             state.apply_call_update(7, CallUpdate::OwnBoard(Some(share)), cx);
@@ -5707,6 +5717,7 @@ mod tests {
                         whiteboard: false,
                         app_id: None,
                         pass_through: None,
+                        deck: None,
                     })),
                     cx,
                 );

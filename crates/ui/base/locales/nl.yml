@@ -530,6 +530,7 @@ calls:
     whiteboards_meetings_only: Whiteboards horen bij vergaderingen
     whiteboard_open_failed: Het whiteboard kon niet worden geopend
     app_share_failed: "Inhoud van deze app kan niet worden gedeeld"
+    deck_share_failed: "Het bestand kan niet worden gedeeld"
     reaction_failed: De reactie kon niet worden verzonden
     recording_not_started: De opname is niet gestart
     recording_start_failed: De opname kon niet worden gestart

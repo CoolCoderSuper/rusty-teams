@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 use serde_json::{Map, Value, json};
 use session::trusted_url::{HostRule, trusted_https_url};
@@ -384,7 +385,8 @@ fn spaces_scope() -> Scope {
 pub struct Signaling {
     session: Session,
     poll_session: Session,
-    chain_id: String,
+    /// Everybody in a meeting has the same one, once Teams has answered the join.
+    chain_id: Mutex<String>,
     routing: TenantRouting,
     timeline: Timeline,
     endpoint_state_sequence: std::sync::atomic::AtomicU32,
@@ -457,7 +459,7 @@ impl Signaling {
         Signaling {
             session,
             poll_session,
-            chain_id: uuid::Uuid::new_v4().to_string(),
+            chain_id: Mutex::new(uuid::Uuid::new_v4().to_string()),
             routing,
             timeline,
             endpoint_state_sequence: std::sync::atomic::AtomicU32::new(2),
@@ -480,7 +482,7 @@ impl Signaling {
         Signaling {
             session,
             poll_session,
-            chain_id: uuid::Uuid::new_v4().to_string(),
+            chain_id: Mutex::new(uuid::Uuid::new_v4().to_string()),
             routing,
             timeline,
             endpoint_state_sequence: std::sync::atomic::AtomicU32::new(2),
@@ -489,6 +491,17 @@ impl Signaling {
             flightproxy_base: FLIGHTPROXY_CP,
             regional_proxy: std::sync::atomic::AtomicBool::new(false),
             personal: true,
+        }
+    }
+
+    pub fn chain_id(&self) -> String {
+        self.chain_id.lock().expect("chain id lock").clone()
+    }
+
+    /// An incoming call names its id itself (`debugContent.callId`).
+    pub fn belongs_to_call(&self, id: &str) {
+        if uuid::Uuid::parse_str(id).is_ok() {
+            id.clone_into(&mut self.chain_id.lock().expect("chain id lock"));
         }
     }
 
@@ -501,7 +514,7 @@ impl Signaling {
             },
         };
         request.headers = vec![
-            ("X-Microsoft-Skype-Chain-ID".into(), self.chain_id.clone()),
+            ("X-Microsoft-Skype-Chain-ID".into(), self.chain_id()),
             (
                 "X-Microsoft-Skype-Message-ID".into(),
                 uuid::Uuid::new_v4().to_string(),
@@ -639,13 +652,17 @@ impl Signaling {
         body: Value,
     ) -> Result<ApiResponse> {
         let trace = setup_trace(&self.timeline, label);
-        self.exchange_with(
-            &self.session,
-            label,
-            self.request(method, url, Some(body)),
-            Some(&trace),
-        )
-        .await
+        let request = self.request(method, url, Some(body));
+        let response = self
+            .exchange_with(&self.session, label, request, Some(&trace))
+            .await?;
+        if let Some(id) = trace.chain_id().filter(|id| !id.is_empty()) {
+            let asked = std::mem::replace(&mut *self.chain_id.lock().expect("chain id lock"), id);
+            if asked != self.chain_id() {
+                self.timeline.record(label, "belongs to a call that runs");
+            }
+        }
+        Ok(response)
     }
 
     pub async fn post_json(&self, label: &str, url: &str, body: Value) -> Result<()> {
@@ -1356,7 +1373,7 @@ impl Signaling {
             "recorderResource": captions::RECORDER_RESOURCE,
             "recorderScope": captions::RECORDER_SCOPE,
             "requestId": uuid::Uuid::new_v4().to_string(),
-            "chainId": self.chain_id,
+            "chainId": self.chain_id(),
         });
         let answer = self
             .session
@@ -1993,13 +2010,14 @@ pub fn join_content_share_body(from: &Participant, callbacks: &CallbackLinks) ->
 pub fn share_content_body(
     from: &Participant,
     identifier: &str,
+    subject: Option<&str>,
     callbacks: &CallbackLinks,
 ) -> Value {
     json!({
         "participants": {"from": from.wire(), "to": []},
         "contentSharing": {
             "identifier": identifier,
-            "subject": null,
+            "subject": subject,
             "sessionState": null,
             "sequenceNumber": 1,
             "links": content_share_links(callbacks),

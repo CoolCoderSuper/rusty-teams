@@ -905,6 +905,7 @@ calls:
     whiteboards_meetings_only: 白板仅可在会议中使用
     whiteboard_open_failed: 无法打开白板
     app_share_failed: "无法通过此应用共享内容"
+    deck_share_failed: "无法共享文件"
     reaction_failed: 无法发送表情回应
     recording_not_started: 录制未开始
     recording_start_failed: 无法开始录制
@@ -1003,6 +1004,7 @@ calls:
     camera_edges_found: "检测到边缘"
     whiteboard: "Microsoft Whiteboard"
     whiteboard_detail: "在白板上协同工作。"
+    decks: "PowerPoint Live"
   breakout:
     assign_managers: "分配演示者管理会议室"
     no_invited_presenters: "受邀人员中没有演示者。只有演示者可以管理会议室。"

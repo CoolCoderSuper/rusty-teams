@@ -905,6 +905,7 @@ calls:
     whiteboards_meetings_only: 白板僅能在會議中使用
     whiteboard_open_failed: 無法開啟白板
     app_share_failed: "無法共用此應用程式的內容"
+    deck_share_failed: "我們無法共用此檔案"
     reaction_failed: 無法傳送心情回應
     recording_not_started: 尚未開始錄製
     recording_start_failed: 無法開始錄製
@@ -1003,6 +1004,7 @@ calls:
     camera_edges_found: "已偵測到邊緣"
     whiteboard: "Microsoft Whiteboard"
     whiteboard_detail: "在白板上共同作業。"
+    decks: "PowerPoint Live"
   breakout:
     assign_managers: "指派簡報者管理會議室"
     no_invited_presenters: "受邀的人員中沒有簡報者。只有簡報者可以管理會議室。"
