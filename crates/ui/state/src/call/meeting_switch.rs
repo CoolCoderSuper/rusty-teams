@@ -362,6 +362,7 @@ mod tests {
     use super::*;
     use crate::app_state::Mode;
     use crate::call::prejoin::PrejoinMic;
+    use crate::call::summary::RingAnswer;
     use crate::call::{BackgroundPick, CallModel};
 
     fn connected() -> CallUpdate {
@@ -1116,6 +1117,10 @@ mod tests {
             assert_eq!(first.try_recv_command(), Some(CallCommand::HoldForSwitch));
             assert_eq!(state.call.as_ref().unwrap().id, 1);
             assert!(state.rings.get(42).is_some(), "ring stays until hold ack");
+            let same_again = state.accept_ringing_call_by_id(42, false, cx);
+            assert_eq!(same_again, RingAnswer::Answered);
+            let with_camera = state.accept_ringing_call_by_id(42, true, cx);
+            assert_eq!(with_camera, RingAnswer::CannotNow);
             state.apply_call_update(1, CallUpdate::Hold(HoldState::Local), cx);
             state.apply_call_update(1, CallUpdate::HeldForSwitch, cx);
             assert_eq!(state.call.as_ref().unwrap().id, 2);
