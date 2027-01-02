@@ -120,6 +120,7 @@ impl Composer {
     }
 
     pub(super) fn open_schedule_menu(&mut self, cx: &mut Context<Self>) {
+        self.close_menus_with_keys();
         self.schedule = Some(SchedulePopover {
             stage: Stage::Menu,
             presets: Vec::new(),
@@ -134,6 +135,7 @@ impl Composer {
             self.open_schedule_menu(cx);
             return;
         }
+        self.close_menus_with_keys();
         self.schedule = Some(SchedulePopover {
             stage: Stage::Picker,
             presets: presets(Local::now()),

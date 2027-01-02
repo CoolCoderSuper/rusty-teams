@@ -3,6 +3,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use app_ui_kit::spoken::SpokenControl as _;
+use app_ui_kit::suggestions::row_announcement;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{
     Copy, Cut, InlineToken, InputContent, InputEvent, Paste, Textarea, TextareaState,
@@ -17,7 +18,7 @@ use teams_core::{
     PICKER_COLUMNS, PICKER_ROWS, TABLE_MARK, Table, TableEdit, TypingStyle,
 };
 
-use super::{Composer, DraftDecorations, StepKind, custom_emoji, emoji_pictures};
+use super::{Composer, DraftDecorations, FormatButton, StepKind, custom_emoji, emoji_pictures};
 use crate::i18n::{tr, tr_with};
 use crate::theme::{self, ElevatedSurface as _};
 use crate::views::actions::{
@@ -102,10 +103,10 @@ impl SelectTableLine {
     }
 }
 
-/// The rows and columns the pointer covers in the size picker.
+/// The rows and columns that the pointer or the arrow keys went to in the size picker.
 pub(super) struct TablePicker {
-    rows: usize,
-    columns: usize,
+    pub(super) rows: usize,
+    pub(super) columns: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +116,13 @@ pub(super) enum TableLineMenu {
 }
 
 impl TableLineMenu {
+    fn button(self) -> FormatButton {
+        match self {
+            TableLineMenu::Insert => FormatButton::TableInsertLine,
+            TableLineMenu::Remove => FormatButton::TableRemoveLine,
+        }
+    }
+
     /// Teams' order: "Insert column or row" and "Delete column, row, or table".
     pub(super) fn edits(self) -> &'static [TableEdit] {
         match self {
@@ -529,6 +537,7 @@ impl Composer {
                     return;
                 }
                 self.table_selection = None;
+                self.close_menus_with_keys();
                 let typing = self
                     .cell_style
                     .take()
@@ -948,6 +957,12 @@ impl Composer {
         Some(
             v_flex()
                 .id("table-line-menu")
+                .role(Role::Menu)
+                .aria_label(kind.button().menu_label())
+                .child(row_announcement(
+                    Some(menu.highlighted),
+                    edit_label(menu.chosen()),
+                ))
                 .min_w(px(MENU_WIDTH))
                 .p(px(MENU_PADDING))
                 .rounded(px(10.))
@@ -972,6 +987,14 @@ impl Composer {
 
     pub(super) fn render_table_picker(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let picker = self.table_picker.as_ref()?;
+        self.format_menu_drawn.set(true);
+        let size = tr_with(
+            "composer.table.insert",
+            &[
+                ("columns", &picker.columns.to_string()),
+                ("rows", &picker.rows.to_string()),
+            ],
+        );
         let grid = v_flex()
             .gap(px(PICKER_GAP))
             .children((1..=PICKER_ROWS).map(|row| {
@@ -1005,6 +1028,11 @@ impl Composer {
         Some(
             v_flex()
                 .id("table-picker")
+                .group_named(FormatButton::Table.menu_label())
+                .child(row_announcement(
+                    Some(picker.rows * (PICKER_COLUMNS + 1) + picker.columns),
+                    size.clone(),
+                ))
                 .p(px(10.))
                 .gap(px(8.))
                 .rounded(px(10.))
@@ -1018,13 +1046,7 @@ impl Composer {
                     div()
                         .text_size(theme::text_small())
                         .text_color(theme::text_muted())
-                        .child(tr_with(
-                            "composer.table.insert",
-                            &[
-                                ("columns", &picker.columns.to_string()),
-                                ("rows", &picker.rows.to_string()),
-                            ],
-                        )),
+                        .child(size),
                 )
                 .child(grid)
                 .into_any_element(),

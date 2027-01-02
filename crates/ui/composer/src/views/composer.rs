@@ -37,6 +37,7 @@ mod enter_hint;
 mod format_menus;
 pub mod link_access;
 pub mod markdown;
+mod menu_keys;
 mod menu_press;
 pub mod plus_menu;
 mod post;
@@ -383,6 +384,11 @@ pub struct Composer {
     /// The next headers are of a loaded draft, which does not say who chose the language.
     code_headers_loaded: bool,
     format_popup: Option<FormatPopup>,
+    /// The row of `format_popup` that the arrow keys went to.
+    format_menu_row: Option<usize>,
+    /// Whether `format_popup` or `table_picker` was in the last frame: they stay set when the button
+    /// they belong to goes away, and must not take the keys then.
+    format_menu_drawn: Cell<bool>,
     format_overflow: bool,
     format_bar: HashSet<String>,
     post_subject: Option<Entity<InputState>>,
@@ -588,6 +594,8 @@ impl Composer {
             manual_code_headers: HashSet::new(),
             code_headers_loaded: false,
             format_popup: None,
+            format_menu_row: None,
+            format_menu_drawn: Cell::default(),
             format_overflow: false,
             format_bar: HashSet::new(),
             post_subject: None,
@@ -709,6 +717,7 @@ impl Composer {
             // The menu names its block by line, which an edit can move.
             self.code_language_menu = None;
             self.code_options_menu = None;
+            self.close_menus_with_keys();
             let (start, old_end, new_end) = changed_span(&previous, &value);
             self.shift_anchors(start, old_end, new_end);
         }

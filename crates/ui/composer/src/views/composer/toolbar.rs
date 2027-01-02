@@ -387,6 +387,7 @@ impl Composer {
         if self.mention_touches(&range, cx) {
             return;
         }
+        self.close_menus_with_keys();
         let prefill = self
             .draft
             .link_in(range.clone())

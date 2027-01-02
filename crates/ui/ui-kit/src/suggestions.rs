@@ -33,7 +33,8 @@ pub trait Suggestions: StatefulInteractiveElement + ParentElement + Sized {
 
 impl<E: StatefulInteractiveElement + ParentElement> Suggestions for E {}
 
-/// Another row is another element, so two rows with the same text are both said.
-fn row_announcement(row: Option<usize>, text: String) -> impl IntoElement {
+/// Says the row that Enter picks, while the focus stays in the text. Another row is another
+/// element, so two rows with the same text are both said.
+pub fn row_announcement(row: Option<usize>, text: String) -> impl IntoElement {
     announcement(("suggestion-spoken", row.map_or(0, |row| row + 1)), text)
 }
