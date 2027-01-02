@@ -494,12 +494,15 @@ impl WgpuAtlasTextures {
         size: Size<DevicePixels>,
         texture_kind: AtlasTextureKind,
     ) -> Option<AtlasTile> {
+        // The texture of a large picture goes with it. A small one in the rest would keep it.
+        let oversized = is_oversized(size);
         {
             let textures = &mut self.storage[texture_kind];
 
             if let Some(tile) = textures
                 .iter_mut()
                 .rev()
+                .filter(|texture| is_oversized(texture.size()) == oversized)
                 .find_map(|texture| texture.allocate(size))
             {
                 return Some(tile);
@@ -515,10 +518,6 @@ impl WgpuAtlasTextures {
         min_size: Size<DevicePixels>,
         kind: AtlasTextureKind,
     ) -> &mut WgpuAtlasTexture {
-        const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
-            width: DevicePixels(1024),
-            height: DevicePixels(1024),
-        };
         let max_texture_size = self.max_texture_size as i32;
         let max_atlas_size = Size {
             width: DevicePixels(max_texture_size),
@@ -737,6 +736,15 @@ impl WgpuAtlasStorage {
     }
 }
 
+const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
+    width: DevicePixels(1024),
+    height: DevicePixels(1024),
+};
+
+fn is_oversized(size: Size<DevicePixels>) -> bool {
+    size.width > DEFAULT_ATLAS_SIZE.width || size.height > DEFAULT_ATLAS_SIZE.height
+}
+
 struct WgpuAtlasTexture {
     id: AtlasTextureId,
     generation: u64,
@@ -748,6 +756,13 @@ struct WgpuAtlasTexture {
 }
 
 impl WgpuAtlasTexture {
+    fn size(&self) -> Size<DevicePixels> {
+        Size {
+            width: DevicePixels(self.texture.width() as i32),
+            height: DevicePixels(self.texture.height() as i32),
+        }
+    }
+
     fn allocate(&mut self, size: Size<DevicePixels>) -> Option<AtlasTile> {
         let allocation = self.allocator.allocate(device_size_to_etagere(size))?;
         let tile = AtlasTile {
@@ -899,6 +914,41 @@ mod tests {
         atlas.remove(&big_key_a);
         let tile_b = insert(big_key_b, big);
         assert_eq!(tile_b.texture_id, keeper_tile.texture_id);
+        Ok(())
+    }
+
+    #[test]
+    fn a_small_picture_does_not_keep_the_texture_of_a_large_one() -> anyhow::Result<()> {
+        let (device, queue) = test_device_and_queue()?;
+        let atlas = WgpuAtlas::new(device, queue, wgpu::TextureFormat::Bgra8Unorm);
+        let insert = |image_id: usize, width: i32, height: i32| {
+            let key = AtlasKey::Image(RenderImageParams {
+                image_id: ImageId(image_id),
+                frame_index: 0,
+            });
+            let size = Size {
+                width: DevicePixels(width),
+                height: DevicePixels(height),
+            };
+            let bytes = vec![0u8; width as usize * height as usize * 4];
+            let tile = atlas
+                .get_or_insert_with(key.clone(), &mut || {
+                    Ok(Some((size, Cow::Owned(bytes.clone()))))
+                })
+                .expect("allocation should succeed")
+                .expect("callback returns Some");
+            (key, tile)
+        };
+
+        // Only 30 rows, so most of the texture stays free.
+        let (large_key, large) = insert(1, 1920, 30);
+        let (_, avatar) = insert(2, 64, 64);
+        assert_ne!(avatar.texture_id, large.texture_id);
+        let (_, emoji) = insert(3, 20, 20);
+        assert_eq!(emoji.texture_id, avatar.texture_id);
+
+        atlas.remove(&large_key);
+        assert!(atlas.get_texture_info(large.texture_id).is_none());
         Ok(())
     }
 
