@@ -2,7 +2,9 @@ use crate::views::image_memory::bounded;
 use std::rc::Rc;
 use std::time::Duration;
 
+use app_ui_kit::grid_cursor::{GridCursor, GridKey, cell_ring, with_grid_keys};
 use app_ui_kit::spoken::SpokenControl as _;
+use app_ui_kit::suggestions::row_announcement;
 use gpui_kit::base::PopoverState;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
@@ -147,6 +149,8 @@ pub struct FunPicker {
     chip: StickerChip,
     sticker_rows: Vec<Vec<&'static Sticker>>,
     sticker_scroll: UniformListScrollHandle,
+    /// In the emoji or the stickers, whichever shows.
+    cursor: GridCursor,
     sticker_editor: Option<(Entity<StickerEditor>, Subscription)>,
     _subscriptions: [Subscription; 3],
 }
@@ -316,6 +320,7 @@ impl FunPicker {
             chip: StickerChip::Popular,
             sticker_rows: sticker_rows("", StickerChip::Popular),
             sticker_scroll: UniformListScrollHandle::new(),
+            cursor: GridCursor::default(),
             sticker_editor: None,
             _subscriptions: subscriptions,
         }
@@ -400,6 +405,7 @@ impl FunPicker {
     fn refresh(&mut self, debounce: bool, cx: &mut Context<Self>) {
         self.tone_menu = None;
         self.org_menu = None;
+        self.cursor.reset();
         match self.tab {
             Tab::Emoji => {
                 self.rebuild_emoji_rows(cx);
@@ -415,12 +421,24 @@ impl FunPicker {
     }
 
     fn rebuild_emoji_rows(&mut self, cx: &App) {
+        let chosen = self.emoji_at_cursor().cloned();
         let custom = &self.app.read(cx).offered_custom_emoji();
         self.emoji_rows = if self.custom_only {
             chunked(matching_custom(&self.query, custom))
         } else {
             emoji_rows(&self.query, &self.recent.reaction_glyphs(custom), custom)
         };
+        if chosen.is_some() {
+            let cells = self.emoji_rows.iter().enumerate().flat_map(|(row, cells)| {
+                let glyphs = match cells {
+                    EmojiRow::Cells(glyphs) => glyphs.as_slice(),
+                    EmojiRow::Header(_) => &[],
+                };
+                (glyphs.iter().enumerate()).map(move |(column, glyph)| ((row, column), glyph))
+            });
+            let same = cells.filter(|(_, glyph)| Some(*glyph) == chosen.as_ref());
+            self.cursor.follow(same.map(|(cell, _)| cell));
+        }
     }
 
     fn on_app_event(&mut self, _: Entity<AppState>, event: &AppEvent, cx: &mut Context<Self>) {
@@ -461,7 +479,7 @@ impl FunPicker {
         &mut self,
         input: &Entity<InputState>,
         event: &InputEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
@@ -470,6 +488,17 @@ impl FunPicker {
                 if query != self.query {
                     self.query = query;
                     self.refresh(true, cx);
+                }
+            }
+            InputEvent::PressEnter { .. } if self.cursor.cell().is_some() => {
+                // Not the Enter that opened the picker, while it is held.
+                if window.key_is_held() {
+                    return;
+                }
+                if let Some(glyph) = self.chosen_emoji() {
+                    self.pick_emoji(&glyph, cx);
+                } else if let Some(sticker) = self.chosen_sticker() {
+                    self.pick_sticker(sticker, window, cx);
                 }
             }
             InputEvent::PressEnter { .. } if self.tab == Tab::Emoji => {
@@ -483,6 +512,49 @@ impl FunPicker {
             }
             _ => {}
         }
+    }
+
+    fn emoji_at_cursor(&self) -> Option<&String> {
+        let (row, column) = (self.cursor.cell()).filter(|_| self.tab == Tab::Emoji)?;
+        match self.emoji_rows.get(row)? {
+            EmojiRow::Cells(glyphs) => glyphs.get(column),
+            EmojiRow::Header(_) => None,
+        }
+    }
+
+    /// The emoji that the arrow keys chose, in the skin tone of the picker.
+    fn chosen_emoji(&self) -> Option<String> {
+        let glyph = self.emoji_at_cursor()?;
+        Some(emoticons::with_tone(glyph, self.skin_tone))
+    }
+
+    fn chosen_sticker(&self) -> Option<&'static Sticker> {
+        let (row, column) = (self.cursor.cell()).filter(|_| self.tab == Tab::Sticker)?;
+        self.sticker_rows.get(row)?.get(column).copied()
+    }
+
+    fn on_grid_key(&mut self, key: GridKey, cx: &mut Context<Self>) -> bool {
+        let (rows, scroll): (Vec<usize>, _) = match self.tab {
+            Tab::Emoji => {
+                let cells = self.emoji_rows.iter().map(|row| match row {
+                    EmojiRow::Cells(glyphs) => glyphs.len(),
+                    EmojiRow::Header(_) => 0,
+                });
+                (cells.collect(), &self.emoji_scroll)
+            }
+            Tab::Sticker => {
+                let cells = self.sticker_rows.iter().map(Vec::len);
+                (cells.collect(), &self.sticker_scroll)
+            }
+            Tab::Gif => return false,
+        };
+        let for_grid = self.cursor.press(key, &rows);
+        if for_grid {
+            self.cursor.show_in(scroll);
+            self.clicked_section = None;
+            cx.notify();
+        }
+        for_grid
     }
 
     fn search_gifs(&mut self, debounce: bool, cx: &mut Context<Self>) {
@@ -551,6 +623,16 @@ impl FunPicker {
                     .ok();
             }),
         ))
+    }
+
+    #[cfg(test)]
+    pub fn show_emoji(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_tab(Tab::Emoji, window, cx);
+    }
+
+    #[cfg(test)]
+    pub fn chosen_cell(&self) -> Option<(usize, usize)> {
+        self.cursor.cell()
     }
 
     pub fn is_open(&self, cx: &App) -> bool {
@@ -819,6 +901,7 @@ impl FunPicker {
                         }),
                     )
                 })
+                .children((self.cursor.cell() == Some((index, column))).then(cell_ring))
                 .on_press(cx.listener(move |this, _, _, cx| this.pick_emoji(&picked, cx)))
         });
         h_flex()
@@ -1045,6 +1128,7 @@ impl FunPicker {
                                 .child(symbol("edit", EDIT_BADGE * 0.6, theme::text())),
                         )
                     })
+                    .children((self.cursor.cell() == Some((index, column))).then(cell_ring))
                     .on_press(cx.listener(move |this, _, window, cx| {
                         this.pick_sticker(sticker, window, cx)
                     }))
@@ -1153,7 +1237,18 @@ impl Render for FunPicker {
             Tab::Gif => self.render_gifs(cx),
             Tab::Sticker => self.render_stickers(cx),
         };
-        v_flex()
+        let chosen = (self.chosen_emoji())
+            .map(|glyph| emoticons::spoken_name(&glyph))
+            .or_else(|| Some(self.chosen_sticker()?.name.to_owned()));
+        let spoken = (self.cursor.cell().zip(chosen)).map(|((row, column), name)| {
+            row_announcement(Some(row * EMOJI_COLUMNS + column), name)
+        });
+        let picker = cx.entity();
+        let keys = move |key, _: &mut Window, cx: &mut App| {
+            picker.update(cx, |picker, cx| picker.on_grid_key(key, cx))
+        };
+        with_grid_keys(v_flex(), keys)
+            .children(spoken)
             .w(px(WIDTH))
             .h(px(HEIGHT))
             .gap(px(8.))
@@ -1338,6 +1433,86 @@ mod tests {
             assert_eq!(cx.debug_bounds("add-org-emoji").is_some(), demo);
             assert_eq!(cx.debug_bounds("add-first-org-emoji").is_some(), demo);
         }
+    }
+
+    #[gpui_kit::test]
+    fn the_arrow_keys_choose_an_emoji_or_a_sticker(cx: &mut gpui_kit::TestAppContext) {
+        use super::{AppState, FunPicker, FunPickerEvent};
+        use crate::app_state::Mode;
+        use gpui_kit::AppContext as _;
+        use gpui_kit::http_client::FakeHttpClient;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use std::sync::Arc;
+        use store::Store;
+
+        cx.update(gpui_kit::init);
+        cx.update(|cx| cx.set_http_client(FakeHttpClient::with_404_response()));
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let (picker, cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|_| AppState::new(store.clone(), Mode::default()));
+            let mut picker = FunPicker::new(app, window, cx);
+            picker.reset(window, cx);
+            picker
+        });
+        let picked = Rc::new(RefCell::new(Vec::new()));
+        let picks = picked.clone();
+        let _picks = cx.update(|_, cx| {
+            cx.subscribe(&picker, move |_, event: &FunPickerEvent, _| {
+                if let FunPickerEvent::Emoji(glyph) = event {
+                    picks.borrow_mut().push(glyph.clone());
+                }
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        assert!(picked.borrow().is_empty(), "nothing is chosen");
+        cx.simulate_keystrokes("down right right left");
+        let second = picker.read_with(cx, |picker, _| match &picker.emoji_rows[1] {
+            EmojiRow::Cells(glyphs) => glyphs[1].clone(),
+            EmojiRow::Header(label) => panic!("{label}"),
+        });
+        // An emoji of the organization goes before it.
+        picker.update(cx, |picker, cx| {
+            let EmojiRow::Cells(glyphs) = &mut picker.emoji_rows[1] else {
+                panic!("no emoji");
+            };
+            glyphs.insert(0, "party;0-demo-abc".into());
+            picker.cursor.follow([(1, 2)].into_iter());
+            assert_eq!(picker.emoji_at_cursor(), Some(&second));
+            picker.rebuild_emoji_rows(cx);
+            assert_eq!(picker.emoji_at_cursor(), Some(&second));
+        });
+        cx.simulate_keystrokes("enter");
+        assert_eq!(*picked.borrow(), [second]);
+
+        cx.update(|window, cx| {
+            picker.update(cx, |picker, cx| picker.set_tab(Tab::Sticker, window, cx));
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down down");
+        picker.read_with(cx, |picker, _| {
+            let sticker = picker.chosen_sticker().unwrap();
+            assert_eq!(sticker.id, picker.sticker_rows[1][0].id);
+        });
+        // This one takes a text first.
+        let place = picker.read_with(cx, |picker, _| {
+            let rows = picker.sticker_rows.iter().enumerate();
+            rows.flat_map(|(row, stickers)| {
+                (stickers.iter().enumerate()).map(move |(column, sticker)| (row, column, sticker))
+            })
+            .find(|(_, _, sticker)| sticker.edit.is_some())
+            .map(|(row, column, _)| (row, column))
+            .unwrap()
+        });
+        picker.update(cx, |picker, _| picker.cursor.reset());
+        for key in
+            std::iter::repeat_n("down", place.0 + 1).chain(std::iter::repeat_n("right", place.1))
+        {
+            cx.simulate_keystrokes(key);
+        }
+        cx.simulate_keystrokes("enter");
+        assert!(picker.read_with(cx, |picker, _| picker.sticker_editor.is_some()));
     }
 
     #[gpui_kit::test]

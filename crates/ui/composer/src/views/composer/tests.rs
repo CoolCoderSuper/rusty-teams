@@ -2051,6 +2051,45 @@ mod keys {
     }
 
     #[gpui_kit::test]
+    fn the_arrows_in_the_emoji_picker_leave_the_empty_message_alone(cx: &mut TestAppContext) {
+        let mut typist = typist(cx);
+        let composer = typist.composer.clone();
+        let picker = (typist.cx).update(|cx| composer.read(cx).fun_picker.clone());
+        typist.act(|window, cx| {
+            composer.update(cx, |composer, cx| {
+                composer.set_conversation("a", window, cx);
+                composer.app.update(cx, |state, _| state.mode.demo = false);
+                composer.focus(window, cx);
+            });
+            window.render_frame(cx);
+        });
+        typist.type_text("/gif");
+        typist.press("enter");
+        typist.act(|window, cx| window.render_frame(cx));
+        typist.act(|window, cx| {
+            picker.update(cx, |picker, cx| picker.show_emoji(window, cx));
+            window.render_frame(cx);
+        });
+        let edits = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = edits.clone();
+        let _events = typist.cx.update(|cx| {
+            cx.subscribe(
+                &composer,
+                move |_, _: &crate::views::composer::ComposerEvent, _| {
+                    counted.set(counted.get() + 1)
+                },
+            )
+        });
+        let chosen = |typist: &mut Typist<'_>| typist.cx.update(|cx| picker.read(cx).chosen_cell());
+        typist.press("down down");
+        let second = chosen(&mut typist).unwrap();
+        typist.press("up");
+        let first = chosen(&mut typist).unwrap();
+        assert!(first.0 < second.0, "{first:?} {second:?}");
+        assert_eq!(edits.get(), 0, "the last message is not opened");
+    }
+
+    #[gpui_kit::test]
     fn keys_make_lists_mark_as_important_and_show_the_commands(cx: &mut TestAppContext) {
         let mut typist = typist(cx);
         let composer = typist.composer.clone();

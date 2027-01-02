@@ -16,7 +16,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::reaction_picker::{DoneHandler, Offer, PickHandler, ReactionPicker, emoji_name};
+use super::reaction_picker::{DoneHandler, Offer, PickHandler, ReactionPicker};
 use super::reaction_pills::quick_reaction;
 use super::reminder_time_dialog::open_reminder_time;
 use super::toolbar_placement::{HoverChange, TOOLBAR_HEIGHT, toolbar_slot};
@@ -152,7 +152,7 @@ pub(super) fn reaction_button(
     let selected = menu.mine.contains(&reaction_glyph(glyph));
     bar_button(
         element_id(&format!("quick-reaction-{index}"), &menu.key),
-        emoji_name(glyph),
+        crate::emoticons::spoken_name(glyph),
     )
     .when(is_in_menu, key_stop)
     .aria_toggled(has_reacted(&menu.mine, glyph).into())

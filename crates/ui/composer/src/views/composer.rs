@@ -1209,6 +1209,8 @@ impl Composer {
         self.rewrite.input_focused(window, cx)
             || self.attach_menu.input_focused(window, cx)
             || (self.app_picker.as_ref()).is_some_and(|picker| picker.input_focused(window, cx))
+            || (self.fun_picker.read(cx).is_open(cx)
+                && !self.input.focus_handle(cx).is_focused(window))
     }
 
     fn cell_has_focus(&self, window: &Window, cx: &App) -> bool {

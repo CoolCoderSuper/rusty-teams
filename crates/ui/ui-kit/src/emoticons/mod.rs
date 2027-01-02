@@ -21,6 +21,11 @@ const SKIN_TONES: std::ops::RangeInclusive<char> = '\u{1f3fb}'..='\u{1f3ff}';
 const TONE_NAMES: [&str; 5] = ["light", "medium light", "medium", "medium dark", "dark"];
 const TONE_ID_MARKER: &str = "-tone";
 
+/// An org emoji has a name. A screen reader knows that of the others by itself.
+pub fn spoken_name(glyph: &str) -> String {
+    chatsvc::custom_emoji(glyph).map_or(glyph.to_owned(), |emoji| format!(":{}:", emoji.name))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Emoticon {
     pub id: &'static str,

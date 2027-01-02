@@ -7,7 +7,6 @@ use gpui_kit::component::h_flex;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::*;
 
-use super::super::reaction_picker::emoji_name;
 use super::grid::{TILE_SIZE, TileState, choice, download, step};
 use super::{DIALOG_PADDING, GroupPictureForm, NOT_LOADED};
 use crate::i18n::tr;
@@ -199,7 +198,7 @@ impl GroupPictureForm {
                 .children(tiles.clone().map(|index| {
                     let (glyph, focus) = &gallery.glyphs[index];
                     let state = TileState {
-                        name: emoji_name(glyph),
+                        name: crate::emoticons::spoken_name(glyph),
                         chosen: gallery.chosen == Some(index),
                         focus: focus.clone(),
                         is_stop: index == stop,

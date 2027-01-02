@@ -10,6 +10,7 @@ pub mod emoji;
 pub mod emoticons;
 pub mod file_badge;
 pub mod form_field;
+pub mod grid_cursor;
 pub mod image_memory;
 pub mod key_group;
 pub mod key_stops;

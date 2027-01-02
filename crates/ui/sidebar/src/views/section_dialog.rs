@@ -1,5 +1,8 @@
 use std::collections::HashSet;
 
+use app_ui_kit::grid_cursor::{GridCursor, GridKey, cell_ring, with_grid_keys};
+use app_ui_kit::spoken::SpokenControl as _;
+use app_ui_kit::suggestions::row_announcement;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{Dialog, DialogFooter};
@@ -124,6 +127,7 @@ struct SectionNameForm {
     rows: Vec<Vec<String>>,
     custom_tab: bool,
     scroll: UniformListScrollHandle,
+    cursor: GridCursor,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -166,6 +170,7 @@ impl SectionNameForm {
             rows: emoji_rows(icon_choices("", &[], false)),
             custom_tab: false,
             scroll: UniformListScrollHandle::new(),
+            cursor: GridCursor::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -202,7 +207,13 @@ impl SectionNameForm {
         let custom = &self.state.read(cx).offered_custom_emoji();
         self.custom_tab &= !custom.is_empty();
         let choices = icon_choices(&self.query.read(cx).value(), custom, self.custom_tab);
+        let chosen = self.chosen().cloned();
         self.rows = emoji_rows(choices);
+        let cells = self.rows.iter().enumerate().flat_map(|(row, glyphs)| {
+            (glyphs.iter().enumerate()).map(move |(column, glyph)| ((row, column), glyph))
+        });
+        let same = cells.filter(|(_, glyph)| Some(*glyph) == chosen.as_ref());
+        self.cursor.follow(same.map(|(cell, _)| cell));
         cx.notify();
     }
 
@@ -221,7 +232,24 @@ impl SectionNameForm {
         }
     }
 
-    fn reset_scroll(&self) {
+    fn chosen(&self) -> Option<&String> {
+        let (row, column) = self.cursor.cell()?;
+        self.rows.get(row)?.get(column)
+    }
+
+    fn on_grid_key(&mut self, key: GridKey, cx: &mut Context<Self>) -> bool {
+        let rows: Vec<usize> = self.rows.iter().map(Vec::len).collect();
+        let for_grid = self.cursor.press(key, &rows);
+        if for_grid {
+            self.cursor.show_in(&self.scroll);
+            cx.notify();
+        }
+        for_grid
+    }
+
+    /// For other rows than before.
+    fn reset_scroll(&mut self) {
+        self.cursor.reset();
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.scroll
             .0
@@ -350,7 +378,7 @@ impl SectionNameForm {
         let Some(emoji) = chatsvc::custom_emoji(glyph) else {
             return cell.child(emoticons::picture(glyph, CHOICE_SIZE));
         };
-        let label = format!(":{}:", emoji.name);
+        let label = emoticons::spoken_name(glyph);
         let directory = &self.state.read(cx).directory;
         cell.tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
             .child(
@@ -389,7 +417,13 @@ impl SectionNameForm {
                 } else {
                     "fun_picker.all_emojis"
                 }))
-                .on_click(cx.listener(move |form, _, _, cx| form.show_tab(custom, cx)))
+                .button_named(tr(if custom {
+                    "fun_picker.custom"
+                } else {
+                    "fun_picker.all_emojis"
+                }))
+                .aria_toggled((self.custom_tab == custom).into())
+                .on_press(cx.listener(move |form, _, _, cx| form.show_tab(custom, cx)))
         };
         shown.then(|| {
             h_flex()
@@ -443,8 +477,14 @@ impl SectionNameForm {
                                         .font_family(theme::EMOJI_FONT_FAMILY)
                                         .cursor_pointer()
                                         .hover(|cell| cell.bg(theme::popup_hover()))
+                                        .button_named(emoticons::spoken_name(glyph))
+                                        .relative()
                                         .map(|cell| this.icon_choice(cell, glyph, cx))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                        .children(
+                                            (this.cursor.cell() == Some((row_index, column)))
+                                                .then(cell_ring),
+                                        )
+                                        .on_press(cx.listener(move |this, _, window, cx| {
                                             this.choose_emoji(&picked, window, cx)
                                         }))
                                 })
@@ -459,7 +499,18 @@ impl SectionNameForm {
         .w_full()
         .h(px(EMOJI_GRID_HEIGHT));
         let form = cx.entity();
-        v_flex()
+        let spoken = (self.cursor.cell().zip(self.chosen())).map(|((row, column), glyph)| {
+            row_announcement(
+                Some(row * EMOJI_COLUMNS + column),
+                emoticons::spoken_name(glyph),
+            )
+        });
+        let picker = cx.entity();
+        let keys = move |key, _: &mut Window, cx: &mut App| {
+            picker.update(cx, |form, cx| form.on_grid_key(key, cx))
+        };
+        with_grid_keys(v_flex(), keys)
+            .children(spoken)
             .id("section-emoji-picker")
             .debug_selector(|| "section-emoji-picker".into())
             .w_full()
@@ -472,7 +523,8 @@ impl SectionNameForm {
                 cx.stop_propagation();
             }))
             .capture_action(cx.listener(|form, _: &Enter, window, cx| {
-                if let Some(glyph) = form.rows.first().and_then(|row| row.first()).cloned() {
+                let first = || form.rows.first().and_then(|row| row.first());
+                if let Some(glyph) = form.chosen().or_else(first).cloned() {
                     form.choose_emoji(&glyph, window, cx);
                 }
                 cx.stop_propagation();
@@ -633,6 +685,25 @@ mod tests {
             assert!(found.contains(&custom[0]));
             assert!(!found.contains(&custom[1]), "the object id is no name");
         }
+    }
+
+    #[gpui_kit::test]
+    fn enter_takes_the_icon_that_the_arrow_keys_chose(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.new(|_| AppState::new(store, Mode::default()));
+        let (form, cx) = cx.add_window_view(|window, cx| {
+            SectionNameForm::new(app, SectionNameTarget::New, window, cx)
+        });
+        cx.update(|window, cx| form.update(cx, |form, cx| form.open_picker(window, cx)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down down right");
+        let chosen = form.read_with(cx, |form, _| form.rows[1][1].clone());
+        cx.simulate_keystrokes("enter");
+        form.read_with(cx, |form, _| {
+            assert_eq!(form.emoji, team_emoji_id(&chosen));
+            assert!(!form.picker_open);
+        });
     }
 
     #[gpui_kit::test]

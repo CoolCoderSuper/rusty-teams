@@ -2,7 +2,9 @@ use crate::i18n::tr;
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use app_ui_kit::grid_cursor::{GridCursor, GridKey, cell_ring, with_grid_keys};
 use app_ui_kit::spoken::SpokenControl as _;
+use app_ui_kit::suggestions::row_announcement;
 use gpui_kit::base::PopoverState;
 use gpui_kit::component::{
     h_flex,
@@ -28,11 +30,6 @@ use crate::emoticons;
 use crate::rows::{custom_emoji_image, reaction_glyph};
 use crate::theme;
 use crate::views::image_memory::bounded;
-
-/// Screen readers have words for the standard ones.
-pub(super) fn emoji_name(glyph: &str) -> String {
-    chatsvc::custom_emoji(glyph).map_or(glyph.to_owned(), |emoji| format!(":{}:", emoji.name))
-}
 
 const PICKER_QUICK: [&str; 6] = [
     "\u{1F44D}",
@@ -122,6 +119,7 @@ pub struct ReactionPicker {
     /// The tab last clicked, kept until a manual scroll (short last sections never reach the top).
     clicked_tab: Option<(usize, Pixels)>,
     scroll: UniformListScrollHandle,
+    cursor: GridCursor,
     recent: Entity<emoji::Recent>,
     selected: HashSet<String>,
     target: Option<PickTarget>,
@@ -168,6 +166,7 @@ impl ReactionPicker {
             category_rows: Vec::new(),
             clicked_tab: None,
             scroll: UniformListScrollHandle::new(),
+            cursor: GridCursor::default(),
             recent,
             selected: HashSet::new(),
             target: None,
@@ -256,16 +255,48 @@ impl ReactionPicker {
             }
             // Not the Enter that opened the picker, while it is held.
             InputEvent::PressEnter { .. } if !window.key_is_held() => {
-                if let Some(first) = self.results.first().cloned() {
-                    self.pick(&first, false, window, cx);
+                let chosen = self.chosen().map(|(_, glyph)| self.toned(glyph));
+                if let Some(glyph) = chosen.or_else(|| self.results.first().cloned()) {
+                    self.pick(&glyph, false, window, cx);
                 }
             }
             _ => {}
         }
     }
 
+    /// The cell that the arrow keys chose, with its index.
+    fn chosen(&self) -> Option<&(usize, String)> {
+        let (row, column) = self.cursor.cell()?;
+        match self.rows.get(row)? {
+            GridRow::Cells(cells) => cells.get(column),
+            GridRow::Header(_) => None,
+        }
+    }
+
+    fn toned(&self, glyph: &str) -> String {
+        match emoticons::is_toneable(glyph) {
+            true => emoticons::with_tone(glyph, self.skin_tone),
+            false => glyph.to_owned(),
+        }
+    }
+
+    fn on_grid_key(&mut self, key: GridKey, cx: &mut Context<Self>) -> bool {
+        let rows = (self.rows.iter()).map(|row| match row {
+            GridRow::Cells(cells) => cells.len(),
+            GridRow::Header(_) => 0,
+        });
+        let for_grid = self.cursor.press(key, &rows.collect::<Vec<_>>());
+        if for_grid {
+            self.cursor.show_in(&self.scroll);
+            self.clicked_tab = None;
+            cx.notify();
+        }
+        for_grid
+    }
+
     /// `to_top` for a new search or tab; custom emoji that load later keep the scroll position.
     fn refresh_results(&mut self, to_top: bool, cx: &mut Context<Self>) {
+        let chosen = self.chosen().map(|(_, glyph)| glyph.clone());
         self.results = self.results(cx);
         let offer = self.offer;
         self.results.retain(|glyph| offer.allows(glyph));
@@ -296,11 +327,21 @@ impl ReactionPicker {
             }
         }
         self.rows = rows;
+        let cells = self.rows.iter().enumerate().flat_map(|(row, cells)| {
+            let cells = match cells {
+                GridRow::Cells(cells) => cells.as_slice(),
+                GridRow::Header(_) => &[],
+            };
+            (cells.iter().enumerate()).map(move |(column, (_, glyph))| ((row, column), glyph))
+        });
+        let same = cells.filter(|(_, glyph)| Some(*glyph) == chosen.as_ref());
+        self.cursor.follow(same.map(|(cell, _)| cell));
         if self.category_rows != previous_sections {
             // Sections moved, so the clicked tab no longer matches its row.
             self.clicked_tab = None;
         }
         if to_top {
+            self.cursor.reset();
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
             // The scroll above lands after this render; the tabs read the top already.
             self.scroll
@@ -474,11 +515,11 @@ impl ReactionPicker {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let toneable = toned && emoticons::is_toneable(&glyph);
-        let shown = if toneable {
-            emoticons::with_tone(&glyph, self.skin_tone)
-        } else {
-            glyph.clone()
+        let shown = match toneable {
+            true => self.toned(&glyph),
+            false => glyph.clone(),
         };
+        let is_chosen = self.chosen().is_some_and(|(chosen, _)| *chosen == index);
         let picked = shown.clone();
         let org_key =
             (!self.customizing && chatsvc::custom_emoji(&glyph).is_some()).then(|| glyph.clone());
@@ -487,7 +528,7 @@ impl ReactionPicker {
             .contains(&emoticons::without_tone(&reaction_glyph(&glyph)));
         div()
             .id(("reaction-picker-cell", index))
-            .button_named(emoji_name(&shown))
+            .button_named(emoticons::spoken_name(&shown))
             .aria_toggled(selected.into())
             .relative()
             .size(px(CELL_SIZE))
@@ -504,7 +545,7 @@ impl ReactionPicker {
                 let Some(emoji) = chatsvc::custom_emoji(&shown) else {
                     return cell.child(emoticons::picture(&shown, 20.));
                 };
-                let label = emoji_name(&shown);
+                let label = emoticons::spoken_name(&shown);
                 let cell =
                     cell.tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx));
                 match self.app.read(cx).directory.image(&emoji.image_url()) {
@@ -547,6 +588,7 @@ impl ReactionPicker {
                     }),
                 )
             })
+            .children(is_chosen.then(cell_ring))
             .on_press(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.pick(&picked, event.modifiers().shift, window, cx)
             }))
@@ -824,7 +866,15 @@ impl Render for ReactionPicker {
             } else {
                 0.
             };
-        v_flex()
+        let spoken = (self.chosen()).map(|(index, glyph)| {
+            row_announcement(Some(*index), emoticons::spoken_name(&self.toned(glyph)))
+        });
+        let picker = cx.entity();
+        let keys = move |key, _: &mut Window, cx: &mut App| {
+            picker.update(cx, |picker, cx| picker.on_grid_key(key, cx))
+        };
+        with_grid_keys(v_flex(), keys)
+            .children(spoken)
             .w(px(PICKER_WIDTH))
             .gap(px(GAP))
             .p(px(8.))
@@ -847,14 +897,54 @@ impl Render for ReactionPicker {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
     use std::sync::Arc;
 
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, TestAppContext, WindowOptions};
     use store::Store;
 
-    use super::{GRID_COLUMNS, Offer, ReactionPicker, search_reactions};
+    use super::{GRID_COLUMNS, Offer, PickTarget, ReactionPicker, search_reactions};
     use crate::app_state::{AppState, Mode};
     use crate::emoji;
+
+    #[gpui_kit::test]
+    fn the_arrow_keys_choose_the_reaction(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let (picker, cx) = cx.add_window_view(|window, cx| {
+            let recent = cx.new(|_| emoji::Recent::load(&store));
+            let app = cx.new(|_| AppState::new(store.clone(), Mode::default()));
+            let mut picker = ReactionPicker::new(app, recent, window, cx);
+            picker.reset(window, cx);
+            picker
+        });
+        let picked = Rc::new(RefCell::new(Vec::new()));
+        let picks = picked.clone();
+        picker.update(cx, |picker, _| {
+            picker.target = Some(PickTarget {
+                on_pick: Rc::new(move |glyph, _, _| picks.borrow_mut().push(glyph.to_owned())),
+                on_done: Rc::new(|_, _| {}),
+                popover: gpui_kit::WeakEntity::new_invalid(),
+            });
+        });
+        cx.run_until_parked();
+        let chosen = |cx: &mut gpui_kit::VisualTestContext| {
+            picker.read_with(cx, |picker, _| picker.chosen().cloned())
+        };
+        cx.simulate_keystrokes("left");
+        assert_eq!(chosen(cx), None, "the arrow moves in the text");
+        cx.simulate_keystrokes("down right down");
+        let (index, glyph) = chosen(cx).unwrap();
+        assert_eq!(index, GRID_COLUMNS + 1);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(*picked.borrow(), [glyph]);
+        // Other emoji show, so the first one is next again.
+        cx.update(|window, cx| window.input("heart", cx));
+        cx.run_until_parked();
+        assert_eq!(chosen(cx), None);
+    }
 
     #[gpui_kit::test]
     fn customizing_offers_the_org_emoji(cx: &mut TestAppContext) {

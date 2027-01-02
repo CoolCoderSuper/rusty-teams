@@ -11,7 +11,7 @@ use gpui_kit::component::{Disableable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::reaction_picker::{Offer, ReactionPicker, emoji_name};
+use super::reaction_picker::{Offer, ReactionPicker};
 use super::reaction_pills::quick_reaction;
 use super::widgets::{Corner, corner_badge, icon};
 use crate::app_state::{AppEvent, AppState};
@@ -134,7 +134,10 @@ impl CustomizeForm {
         } else {
             tr("reactions.choose_emoji")
         };
-        let chosen = glyph.as_deref().map(emoji_name).unwrap_or_default();
+        let chosen = glyph
+            .as_deref()
+            .map(crate::emoticons::spoken_name)
+            .unwrap_or_default();
         let remove_label = joined([tr("reactions.remove"), chosen.clone()]);
         let trigger = Button::new(("customize-reaction-slot", index))
             .size(px(SLOT_SIZE))

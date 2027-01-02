@@ -10919,6 +10919,11 @@ const STATE_RING_COLORS: &[&str] = &[
 ];
 const OUTLINE_ALLOWLIST: &[(&str, &str, &str)] = &[
     (
+        "grid_cursor.rs",
+        "theme::text()",
+        "state signal (the emoji the arrow keys chose), not a resting outline",
+    ),
+    (
         "list_cursor.rs",
         "theme::accent()",
         "state signal (the row the keyboard is on), as in Teams",
