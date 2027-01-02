@@ -43,6 +43,7 @@ common:
   unknown: Bilinmiyor
 notice:
   generic_detail: "Bir sorun oluştu: %{detail}"
+  no_program: 'Bu Mac’te “%{file}” dosyasını açabilecek bir uygulama yok.'
   refused_org_no_sign_in: "%{name}, Rusty Teams'in burada henüz gösteremediği bir oturum açma istiyor; bu yüzden ana kuruluşunuz açık"
   refused_org: "%{name} için oturum açma tamamlanmadı; bu yüzden ana kuruluşunuz açık. Yeniden denemek için tekrar %{name} kuruluşuna geçin."
   personal_status_unavailable: "Kişisel Teams Free'de henüz kullanılamıyor: durum değiştirilmedi"

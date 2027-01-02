@@ -43,6 +43,7 @@ common:
   unknown: "Unknown"
 notice:
   generic_detail: "Something went wrong: %{detail}"
+  no_program: 'No app on this Mac can open “%{file}”.'
   refused_org_no_sign_in: "%{name} asks for a sign-in that Rusty Teams cannot show here yet, so your home organization is open"
   refused_org: "Sign-in to %{name} did not finish, so your home organization is open. Switch to %{name} again to retry."
   personal_status_unavailable: "Not available on personal Teams Free yet: status not changed"

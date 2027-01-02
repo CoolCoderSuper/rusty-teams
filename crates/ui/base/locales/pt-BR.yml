@@ -43,6 +43,7 @@ common:
   unknown: "Desconhecido"
 notice:
   generic_detail: "Algo deu errado: %{detail}"
+  no_program: 'Nenhum aplicativo neste Mac consegue abrir “%{file}”.'
   refused_org_no_sign_in: "%{name} solicita um login que o Rusty Teams ainda não consegue exibir aqui, então sua organização inicial está aberta"
   refused_org: "O login em %{name} não foi concluído, então sua organização inicial está aberta. Mude para %{name} novamente para tentar de novo."
   personal_status_unavailable: "Ainda não disponível no Teams Free pessoal: status não alterado"

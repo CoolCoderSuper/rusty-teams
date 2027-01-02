@@ -43,6 +43,7 @@ common:
   unknown: "Không xác định"
 notice:
   generic_detail: "Đã xảy ra lỗi: %{detail}"
+  no_program: 'Không có ứng dụng nào trên máy Mac này mở được “%{file}”.'
   refused_org_no_sign_in: "%{name} yêu cầu một kiểu đăng nhập mà Rusty Teams chưa hiển thị được ở đây, nên tổ chức chính của bạn đang được mở"
   refused_org: "Chưa hoàn tất đăng nhập vào %{name}, nên tổ chức chính của bạn đang được mở. Chuyển lại sang %{name} để thử lại."
   personal_status_unavailable: "Chưa hỗ trợ trên Teams Free cá nhân: trạng thái chưa được thay đổi"

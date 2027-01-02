@@ -31,6 +31,7 @@ common:
   quit: Afsluiten
 notice:
   generic_detail: "Er is iets misgegaan: %{detail}"
+  no_program: 'Geen enkele app op deze Mac kan ‘%{file}’ openen.'
   refused_org_no_sign_in: "%{name} vraagt een aanmelding die Rusty Teams hier nog niet kan tonen, daarom is je thuisorganisatie geopend"
   refused_org: "Aanmelden bij %{name} is niet afgerond, daarom is je thuisorganisatie geopend. Schakel opnieuw naar %{name} om het nog eens te proberen."
 settings:

@@ -18,9 +18,11 @@ struct Shared {
     windows: RefCell<Vec<Weak<WindowState>>>,
     app_id: Option<String>,
     file_dialog_failed: FileDialogFailed,
+    file_not_opened: FileNotOpened,
 }
 
 type FileDialogFailed = Rc<RefCell<Option<Box<dyn Fn(String)>>>>;
+type FileNotOpened = Rc<RefCell<Option<Box<dyn Fn(&Path, NotOpened)>>>>;
 
 thread_local! {
     static SHARED: RefCell<Option<Rc<Shared>>> = const { RefCell::new(None) };
@@ -64,7 +66,8 @@ pub fn set_factor(factor: f32) {
 }
 
 /// Wraps the platform for the app's zoom, and to hear of file dialogs that do not open
-/// ([`on_file_dialog_failure`]). `app_id` is given to every window the app opens, so on
+/// ([`on_file_dialog_failure`]) and of files that macOS opens with no program
+/// ([`on_file_not_opened`]). `app_id` is given to every window the app opens, so on
 /// Linux the desktop shows each one with the app's icon and groups it with the app: the call
 /// window and the pop-outs too, not only the main window (#345).
 pub fn wrap(inner: Rc<dyn Platform>, initial_factor: f32, app_id: String) -> Rc<dyn Platform> {
@@ -74,6 +77,7 @@ pub fn wrap(inner: Rc<dyn Platform>, initial_factor: f32, app_id: String) -> Rc<
         windows: RefCell::new(Vec::new()),
         app_id: Some(app_id),
         file_dialog_failed: FileDialogFailed::default(),
+        file_not_opened: FileNotOpened::default(),
     });
     SHARED.with(|slot| *slot.borrow_mut() = Some(shared.clone()));
     Rc::new(ZoomPlatform { inner, shared })
@@ -87,6 +91,46 @@ pub fn on_file_dialog_failure(tell: impl Fn(String) + 'static) {
             *shared.file_dialog_failed.borrow_mut() = Some(Box::new(tell));
         }
     });
+}
+
+/// Why the system opened no program for a file.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NotOpened {
+    NoProgram,
+    Failed(String),
+}
+
+/// `tell` gets each file that macOS could not open. Without it nobody hears of them: the `open`
+/// program only writes the reason to its own error output.
+pub fn on_file_not_opened(tell: impl Fn(&Path, NotOpened) + 'static) {
+    SHARED.with(|shared| {
+        if let Some(shared) = &*shared.borrow() {
+            *shared.file_not_opened.borrow_mut() = Some(Box::new(tell));
+        }
+    });
+}
+
+/// Does what the platform does, which keeps the failure to itself.
+#[cfg(target_os = "macos")]
+fn open_file(path: &Path) -> Result<(), NotOpened> {
+    let output = std::process::Command::new("open")
+        .arg("--")
+        .arg(path)
+        .output()
+        .map_err(|error| NotOpened::Failed(error.to_string()))?;
+    match output.status.success() {
+        true => Ok(()),
+        false => Err(reason_of(&String::from_utf8_lossy(&output.stderr))),
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn reason_of(error_output: &str) -> NotOpened {
+    let no_program = ["kLSApplicationNotFoundErr", "-10814"];
+    match no_program.iter().any(|sign| error_output.contains(sign)) {
+        true => NotOpened::NoProgram,
+        false => NotOpened::Failed(error_output.trim().to_owned()),
+    }
 }
 
 fn tell_failure<T: 'static>(
@@ -416,6 +460,23 @@ impl Platform for ZoomPlatform {
     }
 
     fn open_with_system(&self, path: &Path) {
+        #[cfg(target_os = "macos")]
+        {
+            let (path, failed) = (path.to_owned(), self.shared.file_not_opened.clone());
+            let opened = self.inner.background_executor().spawn({
+                let path = path.clone();
+                async move { open_file(&path) }
+            });
+            self.shared
+                .executor
+                .spawn(async move {
+                    if let (Err(reason), Some(tell)) = (opened.await, &*failed.borrow()) {
+                        tell(&path, reason);
+                    }
+                })
+                .detach();
+        }
+        #[cfg(not(target_os = "macos"))]
         self.inner.open_with_system(path)
     }
 
@@ -961,7 +1022,29 @@ mod tests {
         ScrollWheelEvent, TouchPhase, point, px,
     };
 
-    use super::{FileDialogFailed, tell_failure, unzoom_input};
+    use super::{FileDialogFailed, NotOpened, reason_of, tell_failure, unzoom_input};
+
+    #[test]
+    fn a_file_without_a_program_is_told_from_other_failures() {
+        let no_program = "No application knows how to open URL file:///tmp/a.zzqx (Error \
+            Domain=NSOSStatusErrorDomain Code=-10814 \"kLSApplicationNotFoundErr: E.g. no \
+            application claims the file\" UserInfo={_LSLine=1973}).\n";
+        assert_eq!(reason_of(no_program), NotOpened::NoProgram);
+        assert_eq!(
+            reason_of("The file /tmp/a.txt does not exist.\n"),
+            NotOpened::Failed("The file /tmp/a.txt does not exist.".to_owned())
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_missing_file_is_not_opened() {
+        let missing = std::path::Path::new("/nonexistent/a.zzqx");
+        assert!(matches!(
+            super::open_file(missing),
+            Err(NotOpened::Failed(_))
+        ));
+    }
 
     #[gpui_kit::test]
     async fn a_file_dialog_that_does_not_open_is_told(cx: &mut gpui_kit::TestAppContext) {

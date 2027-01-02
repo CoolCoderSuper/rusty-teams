@@ -43,6 +43,7 @@ common:
   unknown: "Nieznane"
 notice:
   generic_detail: "Coś poszło nie tak: %{detail}"
+  no_program: 'Żadna aplikacja na tym Macu nie może otworzyć pliku „%{file}”.'
   refused_org_no_sign_in: "%{name} wymaga logowania, którego Rusty Teams nie umie jeszcze tu pokazać, więc otwarto Twoją organizację macierzystą"
   refused_org: "Logowanie do %{name} nie zostało dokończone, więc otwarto Twoją organizację macierzystą. Przełącz się ponownie na %{name}, aby spróbować jeszcze raz."
   personal_status_unavailable: "Jeszcze niedostępne w osobistym Teams Free: status nie został zmieniony"

@@ -40,6 +40,7 @@ common:
   unknown: "不明"
 notice:
   generic_detail: "問題が発生しました: %{detail}"
+  no_program: 'この Mac には「%{file}」を開けるアプリがありません。'
   refused_org_no_sign_in: "%{name} はまだ Rusty Teams で表示できないサインインを求めているため、ホーム組織を開いています"
   refused_org: "%{name} へのサインインが完了しなかったため、ホーム組織を開いています。再試行するには、もう一度 %{name} に切り替えてください。"
   personal_status_unavailable: "個人用 Teams Free ではまだ使えません: 状態は変更されませんでした"

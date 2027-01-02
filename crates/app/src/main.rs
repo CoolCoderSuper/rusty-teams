@@ -340,18 +340,42 @@ fn tell_file_dialog_failures(cx: &App) {
     let cx = cx.to_async();
     zoom::on_file_dialog_failure(move |reason| {
         log::warn!("file dialog not opened: {reason}");
-        cx.update(|cx| {
-            let app = cx.try_global::<app_state::AppHandle>();
-            let Some(app) = app.map(|handle| handle.0.clone()) else {
-                return;
-            };
-            let text = i18n::tr_with(
-                "notice.generic_detail",
-                &[("detail", &notice::short_error(&reason))],
-            );
-            app.update(cx, |state, cx| state.raise_notice(text, None, cx));
+        cx.update(|cx| tell_failure(reason, cx));
+    });
+}
+
+/// Raises a notice for every file that macOS has no program for or cannot open. Windows asks for a
+/// program itself.
+fn tell_files_not_opened(cx: &App) {
+    let cx = cx.to_async();
+    zoom::on_file_not_opened(move |path, reason| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let name = notice::truncated(&name, 80);
+        // Without the reason: it has the whole path in it.
+        let no_program = reason == zoom::NotOpened::NoProgram;
+        log::warn!("file not opened, no program for it: {no_program}");
+        cx.update(|cx| match reason {
+            zoom::NotOpened::NoProgram => {
+                raise_notice(i18n::tr_with("notice.no_program", &[("file", &name)]), cx)
+            }
+            zoom::NotOpened::Failed(reason) => tell_failure(reason, cx),
         });
     });
+}
+
+fn tell_failure(reason: String, cx: &mut App) {
+    let detail = notice::short_error(&reason);
+    raise_notice(
+        i18n::tr_with("notice.generic_detail", &[("detail", &detail)]),
+        cx,
+    );
+}
+
+fn raise_notice(text: String, cx: &mut App) {
+    let app = cx.try_global::<app_state::AppHandle>();
+    if let Some(app) = app.map(|handle| handle.0.clone()) {
+        app.update(cx, |state, cx| state.raise_notice(text, None, cx));
+    }
 }
 
 fn main() {
@@ -668,6 +692,7 @@ fn main() {
             );
             gpui_kit::init(cx);
             tell_file_dialog_failures(cx);
+            tell_files_not_opened(cx);
             cx.set_global(gpui_kit::base::RichCopyWriter(|copy, cx| {
                 app_base::rich_clipboard::write(copy.text, copy.html, cx)
             }));
