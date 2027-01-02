@@ -6,6 +6,8 @@ pub mod i18n;
 pub mod keyboard_layout;
 pub mod main_window;
 pub mod nav_history;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 pub mod views;
 
 use app_agents_state::{activity_center, agent_api};

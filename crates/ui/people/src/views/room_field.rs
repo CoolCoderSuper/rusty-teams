@@ -4,6 +4,9 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
+use app_ui_kit::list_cursor::TabStop as _;
+use app_ui_kit::spoken::{SpokenControl as _, joined};
+use app_ui_kit::suggestions::{SuggestionList, Suggestions as _};
 use chrono::{DateTime, Utc};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{
@@ -20,7 +23,7 @@ use super::switcher::clamp_highlight;
 use super::widgets::icon;
 use crate::app_state::AppState;
 use crate::call::{RoomList, RoomStatus, RoomStatuses, suggested_rooms};
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_with};
 use crate::theme::{self, ElevatedSurface as _};
 
 /// Teams suggests three rooms before anything is typed.
@@ -97,6 +100,10 @@ fn matching_rooms(rooms: &[MeetingRoom], query: &str) -> Vec<MeetingRoom> {
         })
         .cloned()
         .collect()
+}
+
+fn room_label(room: &MeetingRoom) -> String {
+    joined([room.name.clone(), room.building.clone().unwrap_or_default()])
 }
 
 impl RoomField {
@@ -501,6 +508,7 @@ impl RoomField {
             .child(
                 div()
                     .id(("meeting-room-chip-remove", index))
+                    .button_named(tr_with("team_page.remove", &[("name", &room.name)]))
                     .debug_selector(move || format!("{ROOM_FIELD_TAG}/chip/{index}/remove"))
                     .size(px(CHIP_REMOVE_SIZE))
                     .flex_none()
@@ -508,10 +516,17 @@ impl RoomField {
                     .items_center()
                     .justify_center()
                     .rounded_full()
+                    .tab_stop_with_ring_inside()
                     .cursor_pointer()
                     .hover(|button| button.bg(theme::row_hover()))
                     .child(icon(IconName::Close, 14., theme::text_muted()))
-                    .on_click(cx.listener(move |this, _, _, cx| this.remove(index, cx))),
+                    .on_press(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        this.remove(index, cx);
+                        // The button with the keyboard is gone.
+                        if matches!(event, ClickEvent::Keyboard(_)) {
+                            this.query.update(cx, |input, cx| input.focus(window, cx));
+                        }
+                    })),
             )
             .into_any_element()
     }
@@ -533,6 +548,7 @@ impl RoomField {
                 row.bg(theme::popup_hover())
             })
             .hover(|row| row.bg(theme::popup_hover()))
+            .suggestion_row(room_label(&room), index, self.is_highlighted(&room))
             .child(
                 div()
                     .size(px(ICON_SIZE))
@@ -557,7 +573,7 @@ impl RoomField {
                     )
                     .child(details),
             )
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_press(cx.listener(move |this, _, window, cx| {
                 this.add(room.clone(), window, cx);
             }))
             .into_any_element()
@@ -592,6 +608,18 @@ impl RoomField {
         });
         let browse = self.offers_browse(&results);
         let browse_highlighted = self.highlighted == Some(Highlight::Browse);
+        let count = results.len();
+        let highlighted = results.iter().position(|room| self.is_highlighted(room));
+        let suggestions = SuggestionList {
+            name: label.clone().unwrap_or_default(),
+            count: count + usize::from(browse),
+            highlighted: highlighted.or(browse_highlighted.then_some(count)),
+            spoken: match highlighted {
+                Some(index) => room_label(&results[index]),
+                None if browse && browse_highlighted => tr("calls.meeting.rooms_browse"),
+                None => String::new(),
+            },
+        };
         let rows: Vec<AnyElement> = results
             .into_iter()
             .enumerate()
@@ -601,6 +629,7 @@ impl RoomField {
             v_flex()
                 .id("meeting-room-popup")
                 .debug_selector(|| ROOM_POPUP_TAG.into())
+                .suggestion_list(suggestions)
                 .p(px(6.))
                 .rounded(px(10.))
                 .flyout_surface()
@@ -643,6 +672,11 @@ impl RoomField {
                     popup.child(
                         h_flex()
                             .id("meeting-room-browse")
+                            .suggestion_row(
+                                tr("calls.meeting.rooms_browse"),
+                                count,
+                                browse_highlighted,
+                            )
                             .debug_selector(|| BROWSE_ROOMS_TAG.into())
                             .mt(px(4.))
                             .px(px(6.))
@@ -658,7 +692,7 @@ impl RoomField {
                             .text_color(theme::text())
                             .child(icon(IconName::Building2, 15., theme::text_muted()))
                             .child(tr("calls.meeting.rooms_browse"))
-                            .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
+                            .on_press(cx.listener(|this, _, window, cx| this.browse(window, cx))),
                     )
                 }),
         )

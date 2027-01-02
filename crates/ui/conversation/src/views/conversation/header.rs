@@ -1,4 +1,5 @@
 use super::*;
+use app_ui_kit::list_cursor::TabStop as _;
 use app_ui_kit::spoken::read_news;
 
 use super::super::avatar::{bot_tile, person_avatar, spec_avatar, team_avatar, with_presence};
@@ -384,11 +385,9 @@ impl ConversationView {
                                 .debug_selector(|| GROUP_PICTURE_BUTTON.into())
                                 .flex_none()
                                 .rounded_full()
+                                .icon_button_named(tr(PICTURE_TOOLTIP))
                                 .cursor_pointer()
-                                .tooltip(|window, cx| {
-                                    Tooltip::new(tr(PICTURE_TOOLTIP)).build(window, cx)
-                                })
-                                .on_click(move |_, window, cx| {
+                                .on_press(move |_, window, cx| {
                                     open_group_picture_dialog(
                                         app.clone(),
                                         PictureOf::Chat(chat_id.clone()),
@@ -397,6 +396,7 @@ impl ConversationView {
                                     )
                                 })
                                 .child(avatar)
+                                .tab_stop_with_ring_inside()
                                 .into_any_element()
                         } else {
                             avatar
@@ -676,12 +676,19 @@ impl ConversationView {
             .py(px(4.))
             .items_center()
             .rounded(px(6.))
+            .tab_stop_with_ring_inside()
             .cursor_pointer()
             .text_size(theme::text_label())
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme::accent_text())
             .hover(|button| button.bg(theme::row_hover()))
-            .on_click(cx.listener(|this, _, _, cx| this.back_to_threads(cx)))
+            .on_press(cx.listener(|this, event, window, cx| {
+                this.back_to_threads(cx);
+                // The button with the keyboard goes.
+                if matches!(event, ClickEvent::Keyboard(_)) {
+                    this.take_focus(window, cx);
+                }
+            }))
             .child(icon(IconName::ChevronLeft, 18., theme::accent_text()))
             .map(|button| {
                 if narrow {

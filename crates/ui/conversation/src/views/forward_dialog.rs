@@ -1,9 +1,10 @@
+use app_ui_kit::list_cursor::TabStop as _;
 use app_ui_kit::render::elements::emoji_text;
-use app_ui_kit::spoken::read_news;
+use app_ui_kit::spoken::{SpokenControl as _, read_news};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
-    Disableable as _,
+    Disableable as _, FocusTrapElement as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -58,6 +59,7 @@ pub struct ForwardDialog {
     /// A new chat stays the target of these people when the message did not go through.
     created: Option<(Vec<String>, String)>,
     error: Option<String>,
+    focus: FocusHandle,
     _subscriptions: [Subscription; 2],
 }
 
@@ -87,6 +89,7 @@ impl ForwardDialog {
             sending: false,
             created: None,
             error: None,
+            focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
     }
@@ -114,7 +117,7 @@ impl ForwardDialog {
     ) {
         // Enter can still be held from picking the chat.
         if matches!(event, InputEvent::PressEnter { .. }) && !window.key_is_held() {
-            self.send(cx);
+            self.send(window, cx);
         }
     }
 
@@ -132,6 +135,13 @@ impl ForwardDialog {
         }
     }
 
+    /// The button with the keyboard does nothing while the message is sent.
+    fn keep_keyboard(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.comment.focus_handle(cx).is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
+    }
+
     /// Teams refuses to forward files to other organizations.
     fn files_refused(&self, cx: &App) -> bool {
         let ForwardRequest::Messages(source) = &self.request else {
@@ -142,7 +152,7 @@ impl ForwardDialog {
             && self.target.read(cx).reaches_outside(cx)
     }
 
-    fn send(&mut self, cx: &mut Context<Self>) {
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sending || self.files_refused(cx) {
             return;
         }
@@ -166,6 +176,7 @@ impl ForwardDialog {
         let Some(engine) = state.engine.clone() else {
             match destination {
                 Destination::Existing(target) if state.personal_session.is_some() => {
+                    self.keep_keyboard(window, cx);
                     self.send_personal(target, comment, notice, cx);
                 }
                 Destination::New(_) if state.personal_session.is_some() => {
@@ -190,6 +201,7 @@ impl ForwardDialog {
             }
             return;
         };
+        self.keep_keyboard(window, cx);
         self.sending = true;
         self.error = None;
         let request = self.request.clone();
@@ -318,14 +330,18 @@ impl ForwardDialog {
         cx.notify();
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> Div {
-        let (title, subtitle) = match &self.request {
+    fn words(&self) -> (&'static str, &'static str) {
+        match &self.request {
             ForwardRequest::Messages(_) => ("forward.title", "forward.subtitle"),
             ForwardRequest::Recap(recap) if recap.can_grant => {
                 ("recap.share", "recap.share_subtitle")
             }
             ForwardRequest::Recap(_) => ("recap.share", "recap.share_link_only"),
-        };
+        }
+    }
+
+    fn header(&self, cx: &mut Context<Self>) -> Div {
+        let (title, subtitle) = self.words();
         h_flex()
             .w_full()
             .items_center()
@@ -351,6 +367,7 @@ impl ForwardDialog {
             .child(
                 div()
                     .id("forward-close")
+                    .button_named(tr("common.close"))
                     .size(px(CLOSE_SIZE))
                     .flex_none()
                     .flex()
@@ -358,19 +375,25 @@ impl ForwardDialog {
                     .justify_center()
                     .rounded_full()
                     .map(|button| match self.sending {
-                        true => button.opacity(DISABLED_OPACITY),
+                        true => button.opacity(DISABLED_OPACITY).on_press_nothing(),
                         false => button
+                            .tab_stop_with_ring_inside()
                             .cursor_pointer()
-                            .hover(|button| button.bg(theme::popup_hover())),
+                            .hover(|button| button.bg(theme::popup_hover()))
+                            .on_press(cx.listener(|this, _, _, cx| this.close(cx))),
                     })
-                    .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
                     .child(symbol("close", 20., theme::text_muted())),
             )
     }
 
     fn send_button(&self, enabled: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let label = tr(match self.request {
+            ForwardRequest::Messages(_) => "forward.action",
+            ForwardRequest::Recap(_) => "image_menu.share",
+        });
         let button = h_flex()
             .id("forward-send")
+            .button_named(label.clone())
             .h(px(BUTTON_HEIGHT))
             .px(px(16.))
             .gap(px(6.))
@@ -383,17 +406,15 @@ impl ForwardDialog {
             .when(self.sending, |button| {
                 button.child(icon(IconName::Loader, 14., theme::on_accent()))
             })
-            .child(tr(match self.request {
-                ForwardRequest::Messages(_) => "forward.action",
-                ForwardRequest::Recap(_) => "image_menu.share",
-            }));
+            .child(label);
         if enabled {
             button
+                .tab_stop_with_ring_inside()
                 .cursor_pointer()
                 .hover(|button| button.bg(theme::accent_text()))
-                .on_click(cx.listener(|this, _, _, cx| this.send(cx)))
+                .on_press(cx.listener(|this, _, window, cx| this.send(window, cx)))
         } else {
-            button.opacity(DISABLED_OPACITY)
+            button.opacity(DISABLED_OPACITY).on_press_nothing()
         }
     }
 
@@ -531,6 +552,8 @@ impl Render for ForwardDialog {
             .child(
                 v_flex()
                     .id("forward-card")
+                    .role(Role::Dialog)
+                    .aria_label(tr(self.words().0))
                     .debug_selector(|| FORWARD_CARD_TAG.into())
                     .w(px(CARD_WIDTH))
                     .max_w(relative(1.))
@@ -543,6 +566,8 @@ impl Render for ForwardDialog {
                     .text_color(theme::text())
                     .occlude()
                     .on_key_down(cx.listener(Self::on_key_down))
+                    // A click between the controls leaves the keyboard where it is.
+                    .on_any_mouse_down(|_, window, _| window.prevent_default())
                     .child(self.header(cx))
                     .child(self.target.clone())
                     .when(to_group && !is_recap, |card| {
@@ -573,14 +598,127 @@ impl Render for ForwardDialog {
                                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                             )
                             .child(self.send_button(enabled, cx)),
-                    ),
+                    )
+                    .focus_trap("forward-keyboard", &self.focus),
             )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{MULTI_PREVIEW_LINES, PREVIEW_LINES, preview_lines};
+    use std::sync::Arc;
+
+    use gpui_kit::component::button::Button;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Context, Entity, IntoElement, Keystroke, ParentElement as _, Render,
+        Styled as _, TestAppContext, Window, WindowOptions, div,
+    };
+    use store::Store;
+
+    use super::{ForwardDialog, MULTI_PREVIEW_LINES, PREVIEW_LINES, preview_lines};
+    use crate::app_state::{AppState, Mode, Selection};
+    use crate::i18n::tr;
+    use crate::message_actions::{ForwardItem, ForwardRequest, ForwardSource};
+    use crate::views::switcher::{Candidate, CandidateAvatar};
+    use app_widgets::test_support::tab_round;
+
+    /// The dialog over a window with a button of its own.
+    struct Behind(Entity<ForwardDialog>);
+
+    impl Render for Behind {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(Button::new("behind").label("Behind"))
+                .child(self.0.clone())
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_tab_key_goes_round_in_the_dialog(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let (window, dialog) = cx.update(|cx| {
+            let app = cx.new(|_| AppState::new(store, Mode::default()));
+            let request = ForwardRequest::Messages(ForwardSource {
+                conversation_id: "c1".into(),
+                messages: vec![ForwardItem {
+                    message_id: "m1".into(),
+                    author: "Priya".into(),
+                    time: "12:45".into(),
+                    text: "Hello".into(),
+                    has_files: false,
+                }],
+            });
+            let chat = Candidate {
+                title: "Release".into(),
+                subtitle: "Chat".into(),
+                avatar: CandidateAvatar::Team {
+                    name: "Release".into(),
+                    key: "Release".into(),
+                },
+                selection: Selection::Chat("c2".into()),
+            };
+            let mut shown = None;
+            let (window, _) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let chats = vec![("release".to_owned(), chat)];
+                let dialog = cx.new(|cx| ForwardDialog::new(app, request, chats, window, cx));
+                shown = Some(dialog.clone());
+                cx.new(|_| Behind(dialog))
+            })
+            .unwrap();
+            (window, shown.unwrap())
+        });
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        let names = tab_round(window, cx);
+        assert!(names.contains(&tr("common.close")), "{names:?}");
+        assert!(
+            !names.contains(&tr("forward.action")),
+            "nobody is chosen: {names:?}"
+        );
+        assert!(!names.contains(&"Behind".to_owned()), "{names:?}");
+        // Enter takes the first chat, and the keyboard goes on to the message.
+        cx.update_window(window, |_, window, cx| {
+            let target = dialog.read(cx).target.clone();
+            target.update(cx, |target, cx| target.focus(window, cx));
+            window.render_frame(cx);
+            window.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let names = tab_round(window, cx);
+        assert!(names.contains(&tr("forward.action")), "{names:?}");
+        assert!(
+            names.iter().any(|name| name.contains("Release")),
+            "{names:?}"
+        );
+        assert!(!names.contains(&"Behind".to_owned()), "{names:?}");
+
+        // The button does nothing during the send, which never ends here.
+        cx.update_window(window, |_, window, cx| {
+            dialog.update(cx, |dialog, cx| {
+                let store = dialog.app.read(cx).store.clone();
+                dialog.app.update(cx, |state, _| {
+                    state.engine = Some(crate::app_state::test_engine(store));
+                });
+                window.focus(&dialog.focus, cx);
+                dialog.send(window, cx);
+                assert!(dialog.sending);
+            });
+            window.render_frame(cx);
+            assert!(dialog.read(cx).focus.contains_focused(window, cx));
+        })
+        .unwrap();
+        let names = tab_round(window, cx);
+        assert!(!names.contains(&tr("forward.action")), "{names:?}");
+        assert!(!names.contains(&"Behind".to_owned()), "{names:?}");
+    }
 
     #[test]
     fn several_forwarded_messages_get_shorter_previews() {

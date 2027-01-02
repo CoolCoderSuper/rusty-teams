@@ -3,6 +3,9 @@
 
 use std::time::Duration;
 
+use app_ui_kit::list_cursor::TabStop as _;
+use app_ui_kit::spoken::{SpokenControl as _, joined};
+use app_ui_kit::suggestions::{SuggestionList, Suggestions as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -17,7 +20,7 @@ use super::widgets::icon;
 use crate::app_state::{AppState, Selection};
 use crate::data::{existing_group, existing_one_on_one, is_one_on_one, others};
 use crate::fuzzy;
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_with};
 use crate::theme::{self, ElevatedSurface as _};
 
 const MAX_RESULTS: usize = 8;
@@ -50,6 +53,18 @@ pub enum Destination {
 enum Row {
     Conversation(Candidate),
     Person(Pick),
+}
+
+/// What a screen reader says for the row.
+fn row_label(row: &Row) -> String {
+    let (title, detail) = match row {
+        Row::Conversation(candidate) => (&candidate.title, Some(&candidate.subtitle)),
+        Row::Person(pick) => (
+            &pick.name,
+            pick.organization.as_ref().or(pick.mail.as_ref()),
+        ),
+    };
+    joined([title.clone(), detail.cloned().unwrap_or_default()])
 }
 
 pub enum ChatTargetEvent {
@@ -355,6 +370,10 @@ impl ChatTarget {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The cross of a chosen person has keys of its own.
+        if !self.input.focus_handle(cx).is_focused(window) {
+            return;
+        }
         let delta = match event.keystroke.key.as_str() {
             "down" => 1,
             "up" => -1,
@@ -393,22 +412,24 @@ impl ChatTarget {
                     .min_w_0()
                     .truncate()
                     .text_size(theme::text_label())
-                    .child(name),
+                    .child(name.clone()),
             )
             .child(
                 div()
                     .id(ElementId::Name(
                         format!("chat-target-remove-{index}").into(),
                     ))
+                    .button_named(tr_with("team_page.remove", &[("name", &name)]))
                     .size(px(18.))
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded_full()
+                    .tab_stop_with_ring_inside()
                     .cursor_pointer()
                     .hover(|button| button.bg(theme::popup_hover()))
-                    .on_click(
+                    .on_press(
                         cx.listener(move |this, _, window, cx| this.remove(index, window, cx)),
                     )
                     .child(icon(IconName::X, 14., theme::text_muted())),
@@ -499,6 +520,7 @@ impl ChatTarget {
                 row.bg(theme::popup_hover())
             })
             .hover(|row| row.bg(theme::popup_hover()))
+            .suggestion_row(row_label(row), index, index == self.highlighted)
             .child(avatar)
             .child(
                 v_flex()
@@ -521,7 +543,7 @@ impl ChatTarget {
                         )
                     }),
             )
-            .on_click(cx.listener(move |this, _, window, cx| this.choose(index, window, cx)))
+            .on_press(cx.listener(move |this, _, window, cx| this.choose(index, window, cx)))
             .into_any_element()
     }
 }
@@ -542,6 +564,13 @@ impl Render for ChatTarget {
             Vec::new()
         };
         let failed = show_rows && self.search_failed;
+        let highlighted = self.rows.get(self.highlighted).filter(|_| show_rows);
+        let suggestions = SuggestionList {
+            name: tr("forward.people_placeholder"),
+            count: rows.len(),
+            highlighted: highlighted.map(|_| self.highlighted),
+            spoken: highlighted.map(row_label).unwrap_or_default(),
+        };
         // A scrolling list has no height of its own.
         let list_height = (ROW_HEIGHT * rows.len() as f32).min(LIST_MAX_HEIGHT);
         let view = cx.weak_entity();
@@ -577,6 +606,8 @@ impl Render for ChatTarget {
                 (!rows.is_empty() || failed) && self.bounds != Bounds::default(),
                 |target| {
                     let list = v_flex()
+                        .id("chat-target-list")
+                        .suggestion_list(suggestions)
                         .p(px(6.))
                         .rounded(px(10.))
                         .flyout_surface()
