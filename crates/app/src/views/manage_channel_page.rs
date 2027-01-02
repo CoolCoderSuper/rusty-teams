@@ -493,7 +493,6 @@ impl ManageChannelPage {
                     row = row.child(
                         Button::new("manage-channel-moderators")
                             .ghost()
-                            .small()
                             .label(tr("channel_page.manage_moderators"))
                             .accessibility_label(tr("channel_page.moderators_title"))
                             .on_click(move |_, window, cx| {

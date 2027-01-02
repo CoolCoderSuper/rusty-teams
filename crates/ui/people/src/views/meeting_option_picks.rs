@@ -6,7 +6,6 @@ use std::rc::Rc;
 use app_ui_kit::spoken::joined;
 use calling::OptionPicks;
 use calling::meeting_options::{BYPASS_CHOICES, CHAT_CHOICES, PRESENTER_CHOICES};
-use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::v_flex;
@@ -47,7 +46,7 @@ fn pick_row<T: Copy + PartialEq + 'static>(
         .debug_selector(|| id.into())
         .accessibility_label(joined([title.clone(), chosen.clone()]))
         .label(chosen)
-        .icon(IconName::ChevronDown)
+        .dropdown_caret(true)
         .ghost()
         .h(px(FIELD_HEIGHT))
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {

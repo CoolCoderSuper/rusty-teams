@@ -5276,7 +5276,7 @@ mod tests {
             .debug_bounds(crate::views::message_row::BOT_NOTES_TAG)
             .unwrap();
         assert!(
-            (thumbs.left() - notes.left() + px(5.)).abs() < px(1.),
+            (thumbs.left() - notes.left() + px(3.)).abs() < px(1.),
             "the thumbs start where the text starts: {thumbs:?} {notes:?}"
         );
         let first = visual.debug_bounds("suggested-replies/0").unwrap().center();
@@ -6272,6 +6272,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_marked_chat_is_read_when_a_saved_message_opens_it(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
         cx.update(gpui_kit::init);
         let store = Arc::new(Store::open_in_memory().unwrap());
         crate::demo::seed(&store);

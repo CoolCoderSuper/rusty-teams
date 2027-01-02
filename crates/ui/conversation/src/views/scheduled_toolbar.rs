@@ -70,7 +70,7 @@ pub fn scheduled_toolbar(menu: ScheduledMenu) -> AnyElement {
         )
         .child(
             bar_button(element_id("scheduled-delete", &key), tr("common.delete"))
-                .child(icon(IconName::Trash, 16., theme::red_soft()))
+                .child(icon(IconName::Trash, 18., theme::red_soft()))
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
                     delete(window, cx);

@@ -6,7 +6,6 @@ use app_ui_kit::list_cursor::TabStop as _;
 use app_ui_kit::scroll_edge::{EdgeTags, scroll_with_edges};
 use app_ui_kit::spoken::{SpokenControl as _, read_heading, read_text};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
@@ -149,7 +148,6 @@ impl MoreApps {
                 h_flex().p(px(PADDING)).pt(px(10.)).child(
                     Button::new("more-apps-store")
                         .ghost()
-                        .small()
                         .icon(IconName::ExternalLink)
                         .label(tr("rail.get_more_apps"))
                         .on_click({

@@ -171,7 +171,7 @@ fn mini_month(calendar_state: &Entity<CalendarState>, state: &CalendarState) -> 
                     h_flex()
                         .child(
                             Button::new("calendar-mini-back")
-                                .xsmall()
+                                .small()
                                 .ghost()
                                 .icon(IconName::ChevronUp)
                                 .tooltip(tr("calendar.view.previous_month_short"))
@@ -183,7 +183,7 @@ fn mini_month(calendar_state: &Entity<CalendarState>, state: &CalendarState) -> 
                         )
                         .child(
                             Button::new("calendar-mini-forward")
-                                .xsmall()
+                                .small()
                                 .ghost()
                                 .icon(IconName::ChevronDown)
                                 .tooltip(tr("calendar.view.next_month_short"))
@@ -228,7 +228,7 @@ fn add_calendar_row(
             .w_full()
             .justify_start()
             .px(px(4.))
-            .icon(icon(IconName::Plus, 14., theme::accent_text()))
+            .icon(icon(IconName::Plus, 18., theme::accent_text()))
             .label(tr("calendar.view.add_calendar"))
             .text_color(theme::accent_text())
             .dropdown_menu(move |menu, _, _| {
@@ -478,7 +478,7 @@ fn people_not_listed(app: &Entity<CalendarState>) -> Div {
         .child(
             Button::new("calendar-people-retry")
                 .flex_none()
-                .xsmall()
+                .small()
                 .outline()
                 .label(tr("common.retry"))
                 .on_click(move |_, _, cx| {
@@ -535,7 +535,7 @@ fn row_menu_button(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
             Button::new(SharedString::from(id))
-                .xsmall()
+                .small()
                 .ghost()
                 .icon(IconName::Ellipsis)
                 .tab_stop(false)

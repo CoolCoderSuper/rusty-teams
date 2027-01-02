@@ -25,7 +25,7 @@ use crate::i18n::tr;
 use crate::theme;
 
 const BUTTON_SIZE: f32 = 32.;
-const GLYPH_SIZE: f32 = 16.;
+const GLYPH_SIZE: f32 = 18.;
 const JOIN_HEIGHT: f32 = 32.;
 const OUTLINE: f32 = 1.5;
 const JOIN_RADIUS: f32 = 6.;
@@ -112,7 +112,7 @@ fn join_button(
     };
     meeting_button(HEADER_JOIN_TAG, tr("common.join"), background, foreground)
         .when(running && !compact, |button| {
-            button.child(icon(IconName::Phone, 14., foreground))
+            button.child(icon(IconName::Phone, GLYPH_SIZE, foreground))
         })
         .child(tr("common.join"))
         .on_press(move |_, _, cx| {
@@ -210,7 +210,7 @@ fn back_to_meeting_button(
         if compact {
             button
                 .px(px(10.))
-                .child(icon(IconName::Phone, 14., theme::on_accent()))
+                .child(icon(IconName::Phone, GLYPH_SIZE, theme::on_accent()))
                 .tooltip(|window, cx| Tooltip::new(tr("tray.back_to_meeting")).build(window, cx))
         } else {
             button.child(tr("tray.back_to_meeting"))

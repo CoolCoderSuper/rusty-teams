@@ -1,6 +1,5 @@
 use std::rc::Rc;
 
-use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _,
     button::{Button, ButtonVariants as _},
@@ -134,7 +133,7 @@ pub fn dropdown(id: &'static str, label: String, entries: Vec<MenuEntry>) -> imp
         .outline()
         .w_full()
         .label(label)
-        .icon(IconName::ChevronDown)
+        .dropdown_caret(true)
         .dropdown_menu(move |menu, _, _| {
             entries.iter().fold(menu, |menu, entry| {
                 let choose = entry.choose.clone();

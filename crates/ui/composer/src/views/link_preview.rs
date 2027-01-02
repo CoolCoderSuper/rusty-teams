@@ -111,7 +111,7 @@ pub fn link_preview_card(
             .rounded(px(7.))
             .cursor_pointer()
             .hover(|button| button.bg(theme::popup_hover()))
-            .child(icon(IconName::Close, 14., theme::text_muted()))
+            .child(icon(IconName::Close, 18., theme::text_muted()))
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .button_named(tr("common.close"))
             .on_press(move |_, window, cx| {
@@ -186,7 +186,7 @@ pub fn meeting_join_chip(id: String, url: String) -> AnyElement {
         .text_color(theme::on_accent())
         .cursor_pointer()
         .hover(|chip| chip.opacity(0.85))
-        .child(icon(IconName::Video, 13., theme::on_accent()))
+        .child(icon(IconName::Video, 18., theme::on_accent()))
         .child(tr("common.join"))
         .button_named(tr("common.join"))
         .on_press(move |_, _, cx| {

@@ -271,7 +271,7 @@ impl TimerSetup {
     ) -> Button {
         let button = Button::new(id)
             .ghost()
-            .xsmall()
+            .small()
             .icon(icon)
             .accessibility_label(name);
         match target_ms {

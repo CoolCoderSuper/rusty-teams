@@ -56,7 +56,7 @@ impl ConversationView {
                         .rounded(px(6.))
                         .cursor_pointer()
                         .hover(|button| button.bg(theme::row_hover()))
-                        .child(icon(IconName::Close, 14., theme::text_muted()))
+                        .child(icon(IconName::Close, 18., theme::text_muted()))
                         .on_click(move |_, _, cx| {
                             app.update(cx, |state, cx| {
                                 state.dismiss_absence_notice(&conversation_id, cx)

@@ -275,8 +275,8 @@ pub(crate) mod frames {
         badge_text_selector, count_badge,
     };
     use gpui_kit::component::fluent::{
-        BUTTON_ICON_GAP_SMALL, DROPDOWN_OFFSET, MENU_ICON_LABEL_GAP, MENU_LIST_PADDING,
-        OPTION_CHECK_GAP, OPTION_CHECK_INSET,
+        BUTTON_ICON_GAP, BUTTON_ICON_GLYPH, DROPDOWN_OFFSET, MENU_ICON_LABEL_GAP,
+        MENU_LIST_PADDING, OPTION_CHECK_GAP, OPTION_CHECK_INSET,
     };
     use gpui_kit::component::menu::selectors::{
         ITEMS_SELECTOR, icon_selector, item_selector as menu_item_selector,
@@ -6496,8 +6496,8 @@ pub(crate) mod frames {
         assert!(found.is_empty(), "{}", found.join("\n"));
     }
 
-    /// Side of a small button's icon and of its dropdown arrow, in rems.
-    const SMALL_ICON_REMS: f32 = 0.875;
+    /// Side of the dropdown arrow of a medium button, in rems.
+    const ARROW_REMS: f32 = 1.;
 
     /// Without its label the view button still has room for the icon and the arrow.
     #[gpui_kit::test]
@@ -6516,12 +6516,10 @@ pub(crate) mod frames {
             !crate::views::calendar_view::header_labels(f32::from(header.size.width), 0.).primary,
             "the view button must be icon-only at {width} px for this test"
         );
-        // An icon-only small button is a 1.5 rem square, too narrow for the icon, the gap
+        // An icon-only button is a 2 rem square, too narrow for the icon, the gap
         // and the arrow.
         let rem = visual.update(|window, _| f32::from(window.rem_size()));
-        // Layout rounds an icon to whole pixels.
-        let icon = (SMALL_ICON_REMS * rem).round();
-        let content = 2. * icon + f32::from(BUTTON_ICON_GAP_SMALL);
+        let content = f32::from(BUTTON_ICON_GLYPH + BUTTON_ICON_GAP) + (ARROW_REMS * rem).round();
         assert!(
             f32::from(button.size.height) < content,
             "a square of {:?} must be too narrow for this test",

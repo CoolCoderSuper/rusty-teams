@@ -624,7 +624,7 @@ impl SharePanel {
             .hover(|button| button.bg(theme::popup_hover()))
             .tab_stop_with_ring_inside()
             .icon_button_named(toggle_label)
-            .child(icon(IconName::PanelRight, 16., theme::text()))
+            .child(icon(IconName::PanelRight, 18., theme::text()))
             .on_press(cx.listener(move |panel, _, _, cx| {
                 panel.app.update(cx, |state, cx| {
                     state.set_call_share_preview_small(!small, cx)

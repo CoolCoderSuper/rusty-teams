@@ -330,7 +330,7 @@ impl Render for TransferPicker {
                                     .hover(|button| button.bg(theme::row_hover()))
                                     .button_named(tr("common.close"))
                                     .on_press(cx.listener(|this, _, _, cx| this.close(cx)))
-                                    .child(icon(IconName::X, 16., theme::text_muted())),
+                                    .child(icon(IconName::X, 18., theme::text_muted())),
                             ),
                     )
                     .child(field)

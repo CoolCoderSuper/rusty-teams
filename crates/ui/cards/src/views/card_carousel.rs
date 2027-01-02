@@ -11,7 +11,7 @@ use crate::i18n::tr;
 use crate::theme;
 
 const ARROW_SIZE: f32 = 24.;
-const ARROW_ICON_SIZE: f32 = 14.;
+const ARROW_ICON_SIZE: f32 = 18.;
 const DOT_SIZE: f32 = 7.;
 const DOT_GAP: f32 = 6.;
 const NAVIGATION_GAP: f32 = 8.;

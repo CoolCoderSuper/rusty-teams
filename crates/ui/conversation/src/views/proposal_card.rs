@@ -310,7 +310,7 @@ fn dismiss_button(dismiss: CardAction) -> Stateful<Div> {
         .rounded(px(BUTTON_RADIUS))
         .cursor_pointer()
         .hover(|button| button.bg(theme::surface_raised()))
-        .child(icon(IconName::Close, 14., theme::text_muted()))
+        .child(icon(IconName::Close, 18., theme::text_muted()))
         .on_press(move |_, window, cx| dismiss(window, cx))
 }
 
@@ -722,7 +722,7 @@ pub fn render(
                 .rounded(px(BUTTON_RADIUS))
                 .cursor_pointer()
                 .hover(|button| button.bg(theme::surface_raised()))
-                .child(icon(IconName::Close, 14., theme::text_muted()))
+                .child(icon(IconName::Close, 18., theme::text_muted()))
                 .on_press(move |_, window, cx| close(window, cx)),
         );
     let quote = quote.map(|quote| {

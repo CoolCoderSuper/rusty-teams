@@ -3,14 +3,13 @@
 use app_ui_kit::spoken::joined;
 use chatsvc::{MonthDay, Repeat, week_of_month};
 use chrono::{Datelike as _, Days, Months, NaiveDate, NaiveTime, Weekday, WeekdaySet};
-use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::calendar::Date;
 use gpui_kit::component::date_picker::{DatePicker, DatePickerState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::radio::Radio;
 use gpui_kit::component::time_field::{TimeFieldEvent, TimeFieldState};
-use gpui_kit::component::{Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -456,13 +455,12 @@ impl SeriesField {
         let current = every(self.repeat);
         Button::new("series-every")
             .outline()
-            .small()
             .label(current.to_string())
             .accessibility_label(joined([
                 tr("calls.meeting.repeat_every"),
                 current.to_string(),
             ]))
-            .icon(IconName::ChevronDown)
+            .dropdown_caret(true)
             .dropdown_menu(move |menu, _, _| {
                 let menu = menu.max_h(px(MENU_HEIGHT)).scrollable(true);
                 (1..=MAX_EVERY).fold(menu, |menu, count| {
@@ -486,10 +484,9 @@ impl SeriesField {
         let field = cx.entity();
         Button::new("series-unit")
             .outline()
-            .small()
             .label(unit.label())
             .accessibility_label(joined([tr("calls.meeting.repeat_every"), unit.label()]))
-            .icon(IconName::ChevronDown)
+            .dropdown_caret(true)
             .dropdown_menu(move |menu, _, _| {
                 Unit::ALL.into_iter().fold(menu, |menu, choice| {
                     let field = field.clone();

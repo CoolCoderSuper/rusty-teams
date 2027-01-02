@@ -16,7 +16,7 @@ use crate::theme;
 
 pub const FEEDBACK_TAG: &str = "message-bot-feedback";
 const BUTTON_SIZE: f32 = 24.;
-const ICON_SIZE: f32 = 14.;
+const ICON_SIZE: f32 = 18.;
 /// Over the space around the icon in its button, so the first icon starts where the text does.
 const FIRST_ICON_SHIFT: f32 = (ICON_SIZE - BUTTON_SIZE) / 2.;
 

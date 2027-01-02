@@ -89,7 +89,7 @@ pub(super) fn close_button(id: &'static str) -> Stateful<Div> {
         .justify_center()
         .cursor_pointer()
         .hover(|button| button.bg(dark_text().opacity(0.12)))
-        .child(symbol("close", 16., dark_text()))
+        .child(symbol("close", 20., dark_text()))
 }
 
 pub(super) fn meeting_end_banner(app: &Entity<AppState>, model: &CallModel) -> Option<AnyElement> {

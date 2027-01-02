@@ -221,7 +221,7 @@ pub(super) fn bar_button(id: &'static str, symbol: IconName, label: String) -> S
         .text_size(theme::text_label())
         .text_color(theme::text_soft())
         .hover(|button| button.bg(theme::row_hover()))
-        .child(icon(symbol, 14., theme::text_muted()))
+        .child(icon(symbol, 18., theme::text_muted()))
         .child(label)
 }
 

@@ -341,7 +341,7 @@ impl Composer {
                         .rounded(px(7.))
                         .cursor_pointer()
                         .hover(|button| button.bg(theme::row_hover()))
-                        .child(icon(IconName::Close, 14., theme::text_muted()))
+                        .child(icon(IconName::Close, 18., theme::text_muted()))
                         .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx))),
                 ),
         )
@@ -398,7 +398,7 @@ impl Composer {
                         .rounded(px(7.))
                         .cursor_pointer()
                         .hover(|button| button.bg(theme::row_hover()))
-                        .child(icon(IconName::Close, 14., theme::text_muted()))
+                        .child(icon(IconName::Close, 18., theme::text_muted()))
                         .on_press(cx.listener(move |this, _, _, cx| {
                             this.retain_replies(|id| id != message_id, cx)
                         })),

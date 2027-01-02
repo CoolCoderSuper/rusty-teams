@@ -91,7 +91,6 @@ impl AllTeamsView {
             ))
             .child(
                 Button::new("all-teams-invites-retry")
-                    .small()
                     .label(tr("common.retry"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         (this.app).update(cx, |state, cx| state.load_channel_invites(cx));

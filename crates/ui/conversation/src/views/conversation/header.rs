@@ -25,9 +25,9 @@ use gpui_kit::component::{button::Button, h_flex, v_flex};
 use teams_core::is_notes_chat;
 
 pub const BACK_TO_CHANNEL_TAG: &str = "back-to-channel";
-const BACK_ARROW_WIDTH: f32 = 24.;
+const BACK_ARROW_WIDTH: f32 = 22.;
 /// The gap and the wider padding that "Back to channel" needs beside its text.
-const BACK_LABEL_SPACING: f32 = 6.;
+const BACK_LABEL_SPACING: f32 = 8.;
 
 /// The title and "Back to channel" are both semibold.
 fn header_text_width(text: &str, size: Pixels, window: &Window) -> f32 {
@@ -671,8 +671,8 @@ impl ConversationView {
             .debug_selector(|| BACK_TO_CHANNEL_TAG.into())
             .flex_none()
             .gap(px(2.))
-            .pl(px(4.))
-            .pr(px(if narrow { 4. } else { 8. }))
+            .pl(px(2.))
+            .pr(px(if narrow { 2. } else { 8. }))
             .py(px(4.))
             .items_center()
             .rounded(px(6.))
@@ -682,7 +682,7 @@ impl ConversationView {
             .text_color(theme::accent_text())
             .hover(|button| button.bg(theme::row_hover()))
             .on_click(cx.listener(|this, _, _, cx| this.back_to_threads(cx)))
-            .child(icon(IconName::ChevronLeft, 16., theme::accent_text()))
+            .child(icon(IconName::ChevronLeft, 18., theme::accent_text()))
             .map(|button| {
                 if narrow {
                     button.tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))

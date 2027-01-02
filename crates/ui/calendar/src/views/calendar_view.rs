@@ -96,8 +96,8 @@ pub const PEOPLE_NOTICE_TAG: &str = "shell/islands/calendar/people-notice";
 pub const CALENDAR_PANELS_TAG: &str = "shell/islands/calendar/panels";
 pub const COMPACT_HEADER_WIDTH: f32 = 960.;
 /// Header widths below which button labels give way to icons (German labels are longest).
-const SECONDARY_LABELS_WIDTH: f32 = 1080.;
-const PRIMARY_LABELS_WIDTH: f32 = 780.;
+const SECONDARY_LABELS_WIDTH: f32 = 1180.;
+const PRIMARY_LABELS_WIDTH: f32 = 860.;
 const FILTER_LABEL_WIDTH: f32 = 140.;
 /// The date these widths have room for, such as "December 2026".
 const USUAL_TITLE_WIDTH: f32 = 110.;
@@ -1038,7 +1038,6 @@ impl CalendarView {
             .when(!compact, |header| {
                 header.child(
                     Button::new("calendar-pane-toggle")
-                        .small()
                         .ghost()
                         .icon(IconName::PanelLeft)
                         .tooltip(tr("calendar.view.toggle_pane"))
@@ -1055,7 +1054,6 @@ impl CalendarView {
             })
             .child(
                 Button::new("calendar-today")
-                    .small()
                     .outline()
                     .icon(IconName::Calendar)
                     .when_some(label("calendar.view.today"), |button, text| {
@@ -1068,7 +1066,6 @@ impl CalendarView {
             )
             .child(
                 Button::new("calendar-back")
-                    .small()
                     .ghost()
                     .icon(IconName::ChevronLeft)
                     .tooltip(tr(back_tip))
@@ -1078,7 +1075,6 @@ impl CalendarView {
             )
             .child(
                 Button::new("calendar-forward")
-                    .small()
                     .ghost()
                     .icon(IconName::ChevronRight)
                     .tooltip(tr(forward_tip))
@@ -1113,7 +1109,6 @@ impl CalendarView {
             .children(merged.map(|merged| {
                 Button::new("calendar-merge")
                     .debug_selector(|| CALENDAR_MERGE_TAG.into())
-                    .small()
                     .ghost()
                     .icon(IconName::Layers)
                     .selected(merged)
@@ -1138,7 +1133,6 @@ impl CalendarView {
             .child(
                 Button::new("calendar-span")
                     .debug_selector(|| CALENDAR_SPAN_BUTTON_TAG.into())
-                    .small()
                     .ghost()
                     .icon(IconName::LayoutGrid)
                     .accessibility_label(span.label())
@@ -1169,7 +1163,6 @@ impl CalendarView {
             )
             .child(
                 Button::new("calendar-join-id")
-                    .small()
                     .outline()
                     .icon(IconName::Hash)
                     .when_some(secondary("calendar.view.join_with_id"), |button, text| {
@@ -1182,7 +1175,6 @@ impl CalendarView {
             )
             .children(creates.then(|| {
                 Button::new("calendar-meet-now")
-                    .small()
                     .outline()
                     .icon(IconName::Video)
                     .when_some(secondary("calendar.view.meet_now"), |button, text| {
@@ -1196,7 +1188,6 @@ impl CalendarView {
             .children(creates.then(|| {
                 Button::new("calendar-new-meeting")
                     .debug_selector(|| CALENDAR_NEW_MEETING_TAG.into())
-                    .small()
                     .primary()
                     .icon(IconName::Plus)
                     .when_some(label("calendar.view.new_meeting"), |button, text| {
@@ -1224,7 +1215,6 @@ impl CalendarView {
         };
         Button::new("calendar-filter")
             .debug_selector(|| CALENDAR_FILTER_TAG.into())
-            .small()
             .ghost()
             .icon(IconName::Funnel)
             .selected(chosen.is_some())
@@ -1399,7 +1389,7 @@ impl CalendarView {
                                 "calendar-panel-close-{}",
                                 panel.person.as_deref().unwrap_or("own")
                             )))
-                            .xsmall()
+                            .small()
                             .ghost()
                             .icon(IconName::Close)
                             .tooltip(tr("calendar.view.hide_calendar"))
@@ -1443,7 +1433,7 @@ impl CalendarView {
         };
         Button::new("calendar-all-day-toggle")
             .debug_selector(|| "calendar-all-day-toggle".into())
-            .xsmall()
+            .small()
             .ghost()
             .icon(icon)
             .tooltip(tr(label))
@@ -2561,7 +2551,7 @@ fn failure_notice(message: String, button: Button) -> Div {
                 .min_w_0()
                 .truncate(),
         )
-        .child(button.xsmall().outline())
+        .child(button.small().outline())
 }
 
 /// What did not load of the people's calendars. The list pane marks it; without the pane, a
@@ -4149,8 +4139,8 @@ mod tests {
         assert!(wide.primary && wide.secondary);
         let middle = header_labels(900., 100.);
         assert!(middle.primary && !middle.secondary);
-        let long_date = header_labels(800., 260.);
-        assert!(!long_date.primary && header_labels(800., 100.).primary);
+        let long_date = header_labels(880., 260.);
+        assert!(!long_date.primary && header_labels(880., 100.).primary);
         let narrow = header_labels(600., 100.);
         assert!(!narrow.primary && !narrow.secondary);
     }

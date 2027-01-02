@@ -339,7 +339,7 @@ fn remove_button(
     let button = Button::new(("chat-member-remove", index))
         .icon(IconName::X)
         .ghost()
-        .xsmall()
+        .small()
         .size(px(REMOVE_BUTTON))
         .tooltip(tr("members.remove_from_chat"))
         .accessibility_label(tr_with("team_page.remove", &[("name", &row.name)]))

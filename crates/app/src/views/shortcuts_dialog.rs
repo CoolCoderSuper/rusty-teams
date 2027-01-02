@@ -1,6 +1,6 @@
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
-    Disableable as _, Sizable as _,
+    Disableable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -278,14 +278,12 @@ impl ShortcutsDialog {
                     .child(
                         Button::new("shortcut-save")
                             .primary()
-                            .small()
                             .label(tr("common.save"))
                             .disabled(editor.pressed.is_none() || problem.is_some())
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                     )
                     .child(
                         Button::new("shortcut-cancel")
-                            .small()
                             .label(tr("common.cancel"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.close_editor(window, cx)),
@@ -295,7 +293,6 @@ impl ShortcutsDialog {
                     .children(custom_keys::is_custom(editor.shortcut.label).then(|| {
                         Button::new("shortcut-reset")
                             .ghost()
-                            .small()
                             .label(tr("shortcuts.reset"))
                             .on_click(cx.listener(|this, _, window, cx| this.reset(window, cx)))
                     })),
@@ -329,7 +326,6 @@ impl ShortcutsDialog {
             .children(custom_keys::any_custom().then(|| {
                 Button::new("shortcuts-reset-all")
                     .ghost()
-                    .small()
                     .label(tr("shortcuts.reset_all"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         with_store(cx, custom_keys::reset_all);
@@ -348,7 +344,7 @@ impl ShortcutsDialog {
                     .cursor_pointer()
                     .hover(|button| button.bg(theme::popup_hover()))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ShortcutsDialogEvent::Close)))
-                    .child(symbol("close", 16., theme::text_muted())),
+                    .child(symbol("close", 20., theme::text_muted())),
             )
     }
 }

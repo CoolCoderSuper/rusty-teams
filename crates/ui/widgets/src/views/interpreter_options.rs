@@ -56,13 +56,8 @@ fn language_dropdown(
         .h(px(FIELD_HEIGHT))
         .flex_1()
         .min_w_0()
-        .child(
-            h_flex()
-                .min_w_0()
-                .gap(px(6.))
-                .child(Icon::new(IconName::ChevronDown).flex_none())
-                .child(div().min_w_0().truncate().child(chosen)),
-        )
+        .label(chosen)
+        .dropdown_caret(true)
         .dropdown_menu_with_anchor(Anchor::TopLeft, move |popup, _, _| {
             let popup = popup
                 .min_w(px(DROPDOWN_WIDTH))

@@ -370,7 +370,7 @@ impl ActivityPanel {
                             .rounded(px(8.))
                             .cursor_pointer()
                             .hover(|button| button.bg(theme::surface_raised()))
-                            .child(icon(IconName::Settings, 16., theme::text_muted()))
+                            .child(icon(IconName::Settings, 18., theme::text_muted()))
                             .button_named(tr("activity.notification_settings"))
                             .on_press(cx.listener(|_, _, _, cx| {
                                 cx.emit(ActivityPanelEvent::OpenSettings);

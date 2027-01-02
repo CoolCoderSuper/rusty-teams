@@ -249,7 +249,7 @@ fn back_row(title: String, cx: &mut Context<AgentsSettings>) -> Stateful<Div> {
                 .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
                     this.update(cx, |this, cx| this.go_back(cx))
                 })
-                .child(icon(IconName::ArrowLeft, 16., theme::text())),
+                .child(icon(IconName::ArrowLeft, 18., theme::text())),
         )
         .child(read_heading("agents-back-title", title).truncate())
         .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))

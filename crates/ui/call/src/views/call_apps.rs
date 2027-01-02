@@ -10,12 +10,12 @@ use app_ui_kit::spoken::{SpokenControl as _, read_heading, read_text};
 use app_viewers::views::web_board::{WebBoard, WebBoardEvent};
 use app_widgets::views::app_picture::app_picture;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::*;
 use state::app_page::HostedPage;
@@ -231,7 +231,6 @@ impl AppsFlyout {
             Button::new("call-apps-manage")
                 .debug_selector(|| "call-apps-manage".into())
                 .ghost()
-                .small()
                 .label(tr("chat_apps.title"))
                 .on_click(move |_, window, cx| {
                     let app = manages.update(cx, |this, cx| {
@@ -279,7 +278,6 @@ impl AppsFlyout {
                     .child(
                         Button::new("call-apps-store")
                             .ghost()
-                            .small()
                             .icon(IconName::ExternalLink)
                             .label(tr("rail.get_more_apps"))
                             .on_click(move |_, _, cx| {

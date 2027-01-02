@@ -125,7 +125,6 @@ impl RenderOnce for DatePickerButton {
             .p(px(0.))
             .trigger(
                 Button::new("calendar-date-title")
-                    .small()
                     .ghost()
                     .label(self.title)
                     .dropdown_caret(true),

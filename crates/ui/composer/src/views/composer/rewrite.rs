@@ -37,7 +37,7 @@ const REWRITE_SYSTEM: &str = "You rewrite a Teams chat draft. Reply with only th
 const ADJUST_LABEL: &str = "composer.rewrite.adjust";
 const ROW_RADIUS: f32 = 8.;
 const TOOL_SIZE: f32 = 28.;
-const TOOL_ICON: f32 = 16.;
+const TOOL_ICON: f32 = 18.;
 /// Concise and Longer come first in `ComposeAdjustment::ALL`.
 const LENGTH_ADJUSTMENTS: usize = 2;
 const CUSTOM_PLACEHOLDER: &str = "composer.rewrite.custom_placeholder";

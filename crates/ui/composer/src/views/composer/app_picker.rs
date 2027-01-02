@@ -513,7 +513,7 @@ impl Composer {
                     .rounded(px(7.))
                     .cursor_pointer()
                     .hover(|button| button.bg(theme::popup_hover()))
-                    .child(symbol("close", 16., theme::text_muted()))
+                    .child(symbol("close", 20., theme::text_muted()))
                     .on_press(cx.listener(move |this, _, window, cx| {
                         this.remove_app_card(&id, window, cx);
                     })),

@@ -437,7 +437,7 @@ impl FindPanel {
                     .cursor_pointer()
                     .hover(|button| button.bg(theme::row_hover()))
                     .icon_button_named(tr("common.close"))
-                    .child(icon(IconName::Close, 14., theme::text_muted()))
+                    .child(icon(IconName::Close, 18., theme::text_muted()))
                     .on_press(cx.listener(|_, _, _, cx| cx.emit(FindPanelEvent::Close))),
             )
     }

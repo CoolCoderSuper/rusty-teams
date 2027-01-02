@@ -5,7 +5,7 @@ use app_ui_kit::spoken::{SpokenControl as _, joined, read_news, read_text};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use state::all_teams::TabLoad;
 use teams_core::{ActivityRange, TeamActivity, TeamKind};
@@ -119,7 +119,6 @@ impl AllTeamsView {
             ))
             .child(
                 Button::new("all-teams-activity-retry")
-                    .small()
                     .label(tr("common.retry"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         (this.app).update(cx, |state, cx| state.load_teams_activity(cx));
@@ -163,7 +162,6 @@ impl AllTeamsView {
         div().debug_selector(|| "all-teams-range".into()).child(
             Button::new("all-teams-range")
                 .ghost()
-                .small()
                 .label(range_label(chosen))
                 .dropdown_caret(true)
                 .dropdown_menu(move |menu, _, _| {

@@ -43,7 +43,7 @@ const WIDTH: f32 = 7. * CELL_SIZE + 2. * PADDING;
 const CALENDAR_HEIGHT: f32 = 2. * PADDING + 32. + 7. * CELL_SIZE;
 const CALENDAR_MARGIN: f32 = 12.;
 const ROW_RADIUS: f32 = 6.;
-const CALENDAR_ICON_SIZE: f32 = 14.;
+const CALENDAR_ICON_SIZE: f32 = 18.;
 
 type OnChoose = Rc<dyn Fn(Option<DateRange>, &mut Window, &mut App)>;
 

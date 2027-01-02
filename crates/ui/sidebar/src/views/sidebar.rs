@@ -1173,7 +1173,7 @@ impl SidebarView {
                 ))
                 .build(window, cx)
             })
-            .child(icon(IconName::Pencil, 16., theme::text_soft()))
+            .child(icon(IconName::Pencil, 18., theme::text_soft()))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.state.update(cx, |state, cx| state.start_new_chat(cx));
             }))
@@ -1450,7 +1450,7 @@ impl SidebarView {
                     .child(
                         Button::new("new-chat-discard")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(IconName::X)
                             .tooltip(tr("proposal.discard"))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1935,7 +1935,7 @@ impl SidebarView {
             .child(
                 Button::new(SharedString::from(format!("chat-more-{}", item.id)))
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(IconName::Ellipsis)
                     // Shows only under the mouse, and a screen reader's press would not open it.
                     .role(None::<Role>)

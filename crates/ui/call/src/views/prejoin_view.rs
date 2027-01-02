@@ -742,7 +742,7 @@ impl PrejoinView {
                     .ghost()
                     .compact()
                     .label(tr("calls.prejoin.background"))
-                    .icon(IconName::ChevronDown)
+                    .dropdown_caret(true)
                     .dropdown_menu(move |menu: PopupMenu, _, _| {
                         background_items(
                             quality_items(menu, &background_app, &backgrounds),
@@ -795,7 +795,7 @@ impl PrejoinView {
                 .accessibility_label(joined([kind.clone(), label.clone()]))
                 .tooltip(kind)
                 .label(label)
-                .icon(IconName::ChevronDown)
+                .dropdown_caret(true)
         };
         let microphones = self.device_menu(
             face(

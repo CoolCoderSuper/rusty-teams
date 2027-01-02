@@ -1248,7 +1248,7 @@ pub(super) fn render_access_overview(
                                 .tab_stop(true)
                                 .label(row.roles.clone())
                                 .accessibility_label(counted(&row.name, &row.roles))
-                                .icon(IconName::ChevronDown)
+                                .dropdown_caret(true)
                                 .dropdown_menu(move |menu, _, _| {
                                     let mut menu = menu;
                                     for (choice, label, glyph) in [

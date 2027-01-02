@@ -254,7 +254,7 @@ impl ManageTeamPage {
                     .text_size(theme::text_label())
                     .text_color(theme::text_soft())
                     .hover(|button| button.bg(theme::row_hover()))
-                    .child(icon(IconName::ExternalLink, 14., theme::text_muted()))
+                    .child(icon(IconName::ExternalLink, 18., theme::text_muted()))
                     .child(tr("team_page.open_in_browser"))
                     .on_press(cx.listener(|this, _, _, cx| {
                         this.app.update(cx, |state, cx| {

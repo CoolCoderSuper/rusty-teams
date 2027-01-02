@@ -628,7 +628,7 @@ fn card_action(label: String, glyph: IconName, primary: bool) -> Div {
         .text_size(theme::text_label())
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color)
-        .child(icon(glyph, 14., color))
+        .child(icon(glyph, 18., color))
         .child(label)
 }
 

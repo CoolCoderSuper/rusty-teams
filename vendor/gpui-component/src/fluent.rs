@@ -21,6 +21,15 @@ pub const OPTION_CHECK_GAP: Pixels = px(6.);
 pub const LISTBOX_MIN_WIDTH: Pixels = px(160.);
 pub const DROPDOWN_OFFSET: Pixels = px(2.);
 
+// Pixels, not rems: the app's rem is its 14 px text, so `h_8` is only 28 px.
+pub const BUTTON_HEIGHT: Pixels = px(32.);
+pub const BUTTON_HEIGHT_SMALL: Pixels = px(24.);
+pub const BUTTON_PADDING_X: Pixels = px(12.);
+pub const BUTTON_PADDING_X_SMALL: Pixels = px(8.);
+// The glyph that stands for the 20 px icon of a small and of a medium Fluent button.
+pub const BUTTON_ICON_GLYPH: Pixels = px(18.);
+// Fluent has no button this small.
+pub const BUTTON_ICON_GLYPH_XSMALL: Pixels = px(14.);
 pub const BUTTON_ICON_GAP: Pixels = px(6.);
 pub const BUTTON_ICON_GAP_SMALL: Pixels = px(4.);
 

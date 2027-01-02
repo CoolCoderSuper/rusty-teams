@@ -101,6 +101,7 @@ impl ConversationView {
                 .child(identity_mark(local, LOGO_BUTTON, theme::text_muted()))
                 .ghost()
                 .size(px(BUTTON_SIZE))
+                .p_0()
                 .rounded(px(8.))
                 .when(open, |button| button.selected(true))
                 .tooltip(label)

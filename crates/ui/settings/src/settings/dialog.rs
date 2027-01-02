@@ -411,7 +411,7 @@ impl SettingsDialog {
                     .cursor_pointer()
                     .hover(|button| button.bg(theme::popup_hover()))
                     .on_press(cx.listener(|_, _, _, cx| cx.emit(SettingsDialogEvent::Close)))
-                    .child(icon(IconName::X, 16., theme::text_muted())),
+                    .child(icon(IconName::X, 18., theme::text_muted())),
             )
     }
 }

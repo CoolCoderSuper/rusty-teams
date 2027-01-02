@@ -321,7 +321,7 @@ impl DownloadsDialog {
                     .hover(|button| button.bg(theme::popup_hover()))
                     .button_named(tr("common.close"))
                     .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
-                    .child(symbol("close", 16., theme::text_muted())),
+                    .child(symbol("close", 20., theme::text_muted())),
             )
     }
 

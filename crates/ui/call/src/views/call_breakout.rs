@@ -989,7 +989,7 @@ impl BreakoutPanel {
                             Button::new("rooms-shuffle")
                                 .label(tr("calls.breakout.shuffle"))
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .disabled(busy)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.request(RoomsRequest::Change(shuffled.clone()), cx)
@@ -1124,7 +1124,7 @@ impl BreakoutPanel {
                 )))
                 .icon(IconName::Ellipsis)
                 .ghost()
-                .xsmall()
+                .small()
                 .disabled(busy)
                 .accessibility_label(more_for(&room.name))
                 .tooltip(tr("calls.organizer.more"))
@@ -1167,7 +1167,7 @@ impl BreakoutPanel {
                 Button::new(SharedString::from(format!("room-person-{}", person.mri)))
                     .icon(IconName::ArrowRight)
                     .ghost()
-                    .xsmall()
+                    .small()
                     .accessibility_label(joined([
                         name.to_owned(),
                         tr("calls.breakout.choose_room"),
@@ -1357,7 +1357,7 @@ impl Render for BreakoutPanel {
                     Button::new("rooms-retry")
                         .label(tr("common.retry"))
                         .ghost()
-                        .xsmall()
+                        .small()
                         .on_click(
                             cx.listener(|this, _, _, cx| this.request(RoomsRequest::Load, cx)),
                         ),

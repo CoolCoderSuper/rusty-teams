@@ -505,7 +505,7 @@ impl StatusMessageDialog {
                     .cursor_pointer()
                     .hover(|button| button.bg(theme::popup_hover()))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusMessageDialogEvent::Close)))
-                    .child(symbol("close", 16., theme::text_muted())),
+                    .child(symbol("close", 20., theme::text_muted())),
             )
     }
 
@@ -622,7 +622,7 @@ impl StatusMessageDialog {
                     .w(px(EXPIRY_WIDTH))
                     .accessibility_label(joined([tr("status.clear_after"), current.label()]))
                     .label(current.label())
-                    .icon(IconName::ChevronDown)
+                    .dropdown_caret(true)
                     .dropdown_menu(move |menu, _, _| {
                         NOTE_DURATIONS.iter().fold(menu, |menu, duration| {
                             let (dialog, duration) = (dialog.clone(), *duration);

@@ -620,7 +620,8 @@ impl RenderOnce for Button {
         let disabled_style = style.disabled(self.outline, cx);
         let icon_size = self.icon_size.unwrap_or_else(|| match self.size {
             Size::Size(v) => Size::Size(v * 0.75),
-            _ => self.size,
+            Size::XSmall => Size::Size(crate::fluent::BUTTON_ICON_GLYPH_XSMALL),
+            _ => Size::Size(crate::fluent::BUTTON_ICON_GLYPH),
         });
         let has_content = self.icon.is_some() || self.label.is_some() || !children.is_empty();
         // Only borderless variants use this; the others tint their border.
@@ -664,8 +665,8 @@ impl RenderOnce for Button {
                     match self.size {
                         Size::Size(px) => this.size(px),
                         Size::XSmall => this.size_5(),
-                        Size::Small => this.size_6(),
-                        Size::Large | Size::Medium => this.size_8(),
+                        Size::Small => this.size(crate::fluent::BUTTON_HEIGHT_SMALL),
+                        Size::Large | Size::Medium => this.size(crate::fluent::BUTTON_HEIGHT),
                     }
                 } else {
                     // Normal Button
@@ -673,17 +674,23 @@ impl RenderOnce for Button {
                         Size::Size(size) => this.px(size * 0.2),
                         Size::XSmall => this.h_5().px_1().when(self.compact, |this| this.min_w_5()),
                         Size::Small => this
-                            .h_6()
-                            .px_2()
-                            .when(self.compact, |this| this.min_w_6().px_1p5()),
+                            .h(crate::fluent::BUTTON_HEIGHT_SMALL)
+                            .px(crate::fluent::BUTTON_PADDING_X_SMALL)
+                            .when(self.compact, |this| {
+                                this.min_w(crate::fluent::BUTTON_HEIGHT_SMALL).px_1p5()
+                            }),
                         Size::Medium => this
-                            .h_8()
-                            .px_2p5()
-                            .when(self.compact, |this| this.min_w_8().px_2()),
+                            .h(crate::fluent::BUTTON_HEIGHT)
+                            .px(crate::fluent::BUTTON_PADDING_X)
+                            .when(self.compact, |this| {
+                                this.min_w(crate::fluent::BUTTON_HEIGHT).px_2()
+                            }),
                         Size::Large => this
-                            .h_8()
-                            .px_3()
-                            .when(self.compact, |this| this.min_w_8().px_2()),
+                            .h(crate::fluent::BUTTON_HEIGHT)
+                            .px(crate::fluent::BUTTON_PADDING_X)
+                            .when(self.compact, |this| {
+                                this.min_w(crate::fluent::BUTTON_HEIGHT).px_2()
+                            }),
                     }
                 }
             })

@@ -32,7 +32,7 @@ const BUTTON_SIZE: f32 = 32.;
 const HEADER_COMPACT_WIDTH: f32 = 480.;
 /// "Back to meeting" is up to about 90 px longer than "Join" (German).
 const CALL_LABELS_MIN_WIDTH: f32 = 560.;
-const COUNT_GLYPH: f32 = 16.;
+const COUNT_GLYPH: f32 = 18.;
 
 impl ConversationView {
     fn header_chat_id(&self) -> Option<&str> {

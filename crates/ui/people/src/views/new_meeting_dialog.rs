@@ -16,7 +16,7 @@ use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::time_field::{TimeField, TimeFieldEvent, TimeFieldState};
-use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -903,7 +903,7 @@ impl Render for MeetingForm {
                 tr("calls.meeting.show_as"),
                 show_as_label(current_show_as),
             ]))
-            .icon(IconName::ChevronDown)
+            .dropdown_caret(true)
             .dropdown_menu(move |menu, _, _| {
                 ShowAs::ALL.into_iter().fold(menu, |menu, show_as| {
                     let form = show_as_form.clone();
@@ -928,7 +928,7 @@ impl Render for MeetingForm {
                 tr("calls.meeting.reminder"),
                 reminder_label(current_reminder),
             ]))
-            .icon(IconName::ChevronDown)
+            .dropdown_caret(true)
             .dropdown_menu(move |menu, _, _| {
                 std::iter::once(EventReminder::Off)
                     .chain(REMINDER_MINUTES.map(EventReminder::MinutesBefore))
@@ -957,7 +957,7 @@ impl Render for MeetingForm {
                 .w(px(OPTION_WIDTH))
                 .accessibility_label(joined([tr("calls.meeting.category"), shown.clone()]))
                 .label(shown)
-                .icon(IconName::ChevronDown)
+                .dropdown_caret(true)
                 .dropdown_menu(move |menu, _, _| {
                     let menu = menu.max_h(px(CATEGORY_MENU_HEIGHT)).scrollable(true);
                     categories.iter().fold(menu, |menu, category| {
@@ -986,7 +986,6 @@ impl Render for MeetingForm {
         let zone_button = Button::new("meeting-time-zone")
             .debug_selector(|| TIME_ZONE_TAG.into())
             .ghost()
-            .small()
             .icon(IconName::Globe)
             .accessibility_label(joined(
                 std::iter::once(zone_name.clone()).chain(shown_zone.clone()),
@@ -1092,7 +1091,6 @@ impl Render for MeetingForm {
                     div().debug_selector(|| ADD_OPTIONAL_TAG.into()).child(
                         Button::new("meeting-add-optional")
                             .ghost()
-                            .small()
                             .icon(IconName::Plus)
                             .label(tr("calls.meeting.add_optional"))
                             .on_click(
@@ -1149,7 +1147,6 @@ impl Render for MeetingForm {
                             Button::new("meeting-scheduler")
                                 .debug_selector(|| SCHEDULER_TAG.into())
                                 .ghost()
-                                .small()
                                 .icon(IconName::CalendarClock)
                                 .label(tr("calls.meeting.scheduler"))
                                 .on_click(
@@ -1202,7 +1199,6 @@ impl Render for MeetingForm {
                                 Button::new("meeting-options")
                                     .debug_selector(|| MEETING_OPTIONS_TAG.into())
                                     .ghost()
-                                    .small()
                                     .icon(IconName::Settings)
                                     .label(tr("calls.options.title"))
                                     .on_click(cx.listener(|form, _, window, cx| {

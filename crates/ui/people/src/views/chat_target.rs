@@ -411,7 +411,7 @@ impl ChatTarget {
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.remove(index, window, cx)),
                     )
-                    .child(icon(IconName::X, 12., theme::text_muted())),
+                    .child(icon(IconName::X, 14., theme::text_muted())),
             )
     }
 

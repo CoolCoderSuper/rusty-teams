@@ -100,7 +100,7 @@ impl Render for MeetingToastView {
             .rounded(px(6.))
             .cursor_pointer()
             .hover(|button| button.bg(theme::row_hover()))
-            .child(icon(IconName::Close, 14., theme::text_muted()))
+            .child(icon(IconName::Close, 18., theme::text_muted()))
             .on_press(move |_, _, cx| {
                 cx.stop_propagation();
                 dismiss_app.update(cx, |state, cx| state.dismiss_meeting_toast(toast_id, cx));

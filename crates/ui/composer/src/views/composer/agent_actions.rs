@@ -97,6 +97,7 @@ impl Composer {
                         .child(icon(IconName::Bot, COMPOSER_ICON_SIZE, theme::text_muted()))
                         .ghost()
                         .size(px(COMPOSER_BUTTON_SIZE))
+                        .p_0()
                         .accessibility_label(tr(BUTTON_LABEL))
                         .tooltip(tr(BUTTON_LABEL))
                         .dropdown_menu_with_anchor(Anchor::BottomRight, move |popup, _, _| {

@@ -371,7 +371,7 @@ pub fn add_button(app: &AppState, press: Press) -> Button {
     Button::new("add-org-emoji")
         .debug_selector(|| "add-org-emoji".into())
         .ghost()
-        .xsmall()
+        .small()
         .icon(IconName::Plus)
         .accessibility_label(label.clone())
         .tooltip(label)
@@ -395,7 +395,6 @@ pub fn add_prompt(press: Press) -> Div {
             Button::new("add-first-org-emoji")
                 .debug_selector(|| "add-first-org-emoji".into())
                 .primary()
-                .small()
                 .label(tr("custom_emoji.add_own"))
                 .on_click(press),
         )

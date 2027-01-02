@@ -490,7 +490,7 @@ fn more_overlay(
     let button = Button::new(SharedString::from(format!("call-tile-more-{mri}")))
         .icon(IconName::Ellipsis)
         .ghost()
-        .xsmall()
+        .small()
         .size(px(MORE_SIZE))
         .rounded_full()
         // Theme colours: a dark chip looked out of place on light-mode tiles.

@@ -96,7 +96,7 @@ pub(super) fn agent_toast_content(
                             .bg(theme::border_strong())
                             .cursor_pointer()
                             .hover(|button| button.bg(theme::text_faint()))
-                            .child(symbol("close", 16., theme::text()))
+                            .child(symbol("close", 20., theme::text()))
                             .on_click(move |_, _, cx| {
                                 cx.stop_propagation();
                                 close_center.update(cx, |center, cx| center.dismiss(id, cx));

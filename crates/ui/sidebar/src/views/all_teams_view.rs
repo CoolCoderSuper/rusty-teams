@@ -253,7 +253,7 @@ impl AllTeamsView {
                     .cursor_pointer()
                     .hover(|button| button.bg(theme::popup_hover()))
                     .icon_button_named(tr("common.close"))
-                    .child(icon(IconName::Close, 16., theme::text_soft()))
+                    .child(icon(IconName::Close, 18., theme::text_soft()))
                     .on_press(cx.listener(|this, _, _, cx| {
                         this.app.update(cx, |state, cx| state.close_all_teams(cx));
                     })),
@@ -296,7 +296,6 @@ impl AllTeamsView {
         div().debug_selector(|| "all-teams-more".into()).child(
             Button::new("all-teams-more")
                 .ghost()
-                .small()
                 .label(tr("all_teams.more_filters"))
                 .dropdown_caret(true)
                 .dropdown_menu(move |menu, _, _| {
@@ -326,7 +325,6 @@ impl AllTeamsView {
         div().debug_selector(|| "all-teams-sort".into()).child(
             Button::new("all-teams-sort")
                 .ghost()
-                .small()
                 .label(label)
                 .dropdown_caret(true)
                 .dropdown_menu(move |menu, _, _| {

@@ -1322,7 +1322,7 @@ impl NewChatDraft {
                     .rounded_full()
                     .cursor_pointer()
                     .hover(|button| button.bg(theme::row_hover()))
-                    .child(icon(IconName::Close, 12., theme::text_muted()))
+                    .child(icon(IconName::Close, 14., theme::text_muted()))
                     .map(|button| match self.locked {
                         true => button.on_press_nothing(),
                         false => button

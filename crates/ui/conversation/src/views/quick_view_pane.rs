@@ -208,7 +208,7 @@ fn action_button(action: &RowAction, group: SharedString, shown: bool) -> Statef
             (button.invisible()).group_hover(group, |button| button.visible())
         })
         .hover(|button| button.bg(theme::popup_hover()))
-        .child(icon(action.icon, 14., theme::text_muted()))
+        .child(icon(action.icon, 18., theme::text_muted()))
         .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
         .on_click(move |_, _, cx| {
             cx.stop_propagation();

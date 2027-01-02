@@ -253,7 +253,6 @@ impl ContactsView {
                 div().debug_selector(|| "contacts-sort".into()).child(
                     Button::new("contacts-sort")
                         .ghost()
-                        .small()
                         .icon(IconName::ArrowUpDown)
                         .label(tr("contacts.sort_by"))
                         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {

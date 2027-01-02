@@ -834,7 +834,7 @@ impl RenderOnce for DatePicker {
                                 .when(!show_clean, |this| {
                                     this.child(
                                         Icon::new(IconName::Calendar)
-                                            .xsmall()
+                                            .with_size(crate::fluent::BUTTON_ICON_GLYPH)
                                             .text_color(cx.theme().muted_foreground),
                                     )
                                 })

@@ -365,7 +365,7 @@ impl StartDialog {
                     .cursor_pointer()
                     .hover(|button| button.bg(theme::popup_hover()))
                     .on_press(cx.listener(|this, _, _, cx| this.close(cx)))
-                    .child(symbol("close", 16., theme::text_muted())),
+                    .child(symbol("close", 20., theme::text_muted())),
             )
     }
 

@@ -866,7 +866,7 @@ impl CallsPage {
                             .hover(|button| button.bg(theme::row_hover()))
                             .icon_button_named(tr("calls.meeting.back_to_form"))
                             .tab_stop_with_ring()
-                            .child(icon(IconName::ArrowLeft, 16., theme::text_soft()))
+                            .child(icon(IconName::ArrowLeft, 18., theme::text_soft()))
                             .on_press(cx.listener(|this, event: &ClickEvent, window, cx| {
                                 this.leave_details(event, window, cx)
                             })),

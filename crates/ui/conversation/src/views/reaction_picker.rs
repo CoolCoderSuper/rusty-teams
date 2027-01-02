@@ -432,7 +432,7 @@ impl ReactionPicker {
                 .rounded(px(8.))
                 .cursor_pointer()
                 .hover(|button| button.bg(theme::popup_hover()))
-                .child(icon(IconName::Settings, 16., theme::text_soft()))
+                .child(icon(IconName::Settings, 18., theme::text_soft()))
                 .tooltip(|window, cx| {
                     Tooltip::new(tr("reactions.customize_tooltip")).build(window, cx)
                 })

@@ -1308,7 +1308,7 @@ fn remove_button<T: 'static>(
         .rounded(px(7.))
         .cursor_pointer()
         .hover(|button| button.bg(theme::popup_hover()))
-        .child(icon(IconName::Close, 14., theme::text_muted()))
+        .child(icon(IconName::Close, 18., theme::text_muted()))
         .on_click(cx.listener(move |this, _, window, cx| remove(this, id, window, cx)))
 }
 

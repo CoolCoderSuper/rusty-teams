@@ -78,6 +78,7 @@ fn share_button(share: Option<RecapShare>) -> Div {
         .focus_ring(!key_stops_wanted())
         .ghost()
         .size(px(BUTTON_HEIGHT))
+        .p_0()
         .tooltip(tr("recap.share"))
         .child(symbol("ios_share", ICON_SIZE, theme::text_soft()));
     div()

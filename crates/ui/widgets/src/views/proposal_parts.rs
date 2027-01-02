@@ -13,7 +13,7 @@ use crate::agent_api::{ProposalPicture, body::body_blocks};
 use crate::i18n::{tr, tr_with};
 use crate::theme;
 
-pub const BUTTON_HEIGHT: f32 = 28.;
+pub const BUTTON_HEIGHT: f32 = 32.;
 
 pub const BUTTON_RADIUS: f32 = 7.;
 

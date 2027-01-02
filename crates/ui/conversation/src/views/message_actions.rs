@@ -40,9 +40,9 @@ pub const TOOLBAR_REPLY_TAG: &str = "message-toolbar-reply";
 pub const TOOLBAR_THREAD_TAG: &str = "message-toolbar-reply-in-thread";
 const BAR_BUTTON: f32 = 32.;
 const BAR_PADDING: f32 = 3.;
-const BAR_ICON: f32 = 16.;
+const BAR_ICON: f32 = 18.;
 /// The smiley has more room around it in its picture than the other icons.
-const PICKER_ICON: f32 = 18.;
+const PICKER_ICON: f32 = 20.;
 const QUICK_REACTION_SIZE: f32 = 18.;
 const READ_BY_HEIGHT: f32 = 320.;
 const DELEGATE_AGENT_SIZE: f32 = 11.;
@@ -640,6 +640,7 @@ fn more_button(menu: &MessageMenu, cx: &App) -> AnyElement {
         .custom(bar_variant(cx))
         .rounded(px(7.))
         .size(px(BAR_BUTTON))
+        .p_0()
         .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, window, cx| {
             actions.fill(popup, false, window, cx)
         })
@@ -712,6 +713,7 @@ fn delegate_button(menu: &MessageMenu, cx: &App) -> AnyElement {
         .custom(bar_variant(cx))
         .rounded(px(7.))
         .size(px(BAR_BUTTON))
+        .p_0()
         .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, _| {
             delegate_entries(popup, &entries, manage_agents.clone())
         })
@@ -759,7 +761,7 @@ pub fn message_toolbar(menu: MessageMenu, cx: &App) -> AnyElement {
                 tr("message_menu.reply"),
             )
             .debug_selector(|| TOOLBAR_REPLY_TAG.into())
-            .child(icon(IconName::Reply, 16., theme::text_soft()))
+            .child(icon(IconName::Reply, BAR_ICON, theme::text_soft()))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 reply(window, cx);
@@ -775,7 +777,7 @@ pub fn message_toolbar(menu: MessageMenu, cx: &App) -> AnyElement {
             )
             .debug_selector(|| TOOLBAR_THREAD_TAG.into())
             .tooltip(|window, cx| Tooltip::new(tr("composer.reply_in_thread")).build(window, cx))
-            .child(icon(IconName::MessageSquare, 16., theme::text_soft()))
+            .child(icon(IconName::MessageSquare, BAR_ICON, theme::text_soft()))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 open_thread(window, cx);

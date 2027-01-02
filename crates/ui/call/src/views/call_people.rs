@@ -265,7 +265,7 @@ fn panel_header(app: &Entity<AppState>, state: &AppState, model: &CallModel, cou
                 Button::new("call-people-invite")
                     .label(tr("common.invite"))
                     .icon(IconName::UserPlus)
-                    .xsmall()
+                    .small()
                     .on_click(move |_, window, cx| open_invite_picker(&invite_app, window, cx)),
             )
         })
@@ -274,7 +274,7 @@ fn panel_header(app: &Entity<AppState>, state: &AppState, model: &CallModel, cou
                 Button::new("call-people-more")
                     .icon(IconName::Ellipsis)
                     .ghost()
-                    .xsmall()
+                    .small()
                     .tooltip(tr("calls.people.more"))
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, cx| {
                         let state = menu_app.read(cx);
@@ -299,7 +299,7 @@ fn panel_header(app: &Entity<AppState>, state: &AppState, model: &CallModel, cou
                 .tab_stop_with_ring_inside()
                 .button_named(tr("calls.people.close_list"))
                 .tooltip(|window, cx| Tooltip::new(tr("calls.people.close_list")).build(window, cx))
-                .child(icon(IconName::Close, 14., theme::text_muted()))
+                .child(icon(IconName::Close, 18., theme::text_muted()))
                 .on_press(move |_, _, cx| {
                     close_app.update(cx, |state, cx| state.toggle_call_people(cx))
                 }),
@@ -480,7 +480,7 @@ fn person_menu(
     let button = Button::new(SharedString::from(id.clone()))
         .icon(IconName::Ellipsis)
         .ghost()
-        .xsmall()
+        .small()
         .size(px(MORE_SIZE))
         .accessibility_label(more_for(shown_name))
         .tooltip(tr("calls.people.more"))
@@ -509,7 +509,7 @@ fn lobby_section(
     let action = Button::new("call-people-admit-all")
         .label(tr("calls.people.admit_all"))
         .ghost()
-        .xsmall()
+        .small()
         .on_click(move |_, window, cx| {
             confirm_meeting_action(&admit_all_app, MeetingAction::AdmitAll, window, cx)
         })
@@ -565,7 +565,7 @@ fn lobby_section(
                         )))
                         .label(tr("common.admit"))
                         .accessibility_label(joined([tr("common.admit"), name.clone()]))
-                        .xsmall()
+                        .small()
                         .on_click(move |_, _, cx| {
                             admit_app.update(cx, |state, cx| {
                                 state.admit_call_guest(admit_mri.clone(), cx)
@@ -580,7 +580,7 @@ fn lobby_section(
                         .label(tr("common.deny"))
                         .accessibility_label(joined([tr("common.deny"), name]))
                         .ghost()
-                        .xsmall()
+                        .small()
                         .on_click(move |_, _, cx| {
                             deny_app
                                 .update(cx, |state, cx| state.deny_call_guest(deny_mri.clone(), cx))
@@ -664,7 +664,7 @@ fn other_row(
             )))
             .label(tr("common.invite"))
             .accessibility_label(joined([tr("common.invite"), name]))
-            .xsmall()
+            .small()
             .on_click(move |_, window, cx| {
                 if let Some(search) = &search {
                     search.update(cx, |search, cx| search.set_value("", window, cx));
@@ -703,7 +703,7 @@ pub fn people_panel(
         Button::new("call-people-lower-all")
             .label(tr("calls.people.lower_all"))
             .ghost()
-            .xsmall()
+            .small()
             .on_click(move |_, window, cx| {
                 confirm_meeting_action(&app, MeetingAction::LowerHands, window, cx)
             })

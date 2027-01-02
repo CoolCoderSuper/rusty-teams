@@ -9,7 +9,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use teams_core::JoinableTeam;
@@ -240,7 +240,6 @@ impl JoinTeamPage {
             .child(div().flex_1())
             .child(
                 Button::new("join-team-code")
-                    .small()
                     .label(join_label(step))
                     .disabled(empty || step == Some(JoinStep::Joining))
                     .on_click(cx.listener(|this, _, _, cx| this.join_by_code(cx))),
@@ -274,7 +273,6 @@ impl JoinTeamPage {
                 .line_clamp(DESCRIPTION_LINES)
         };
         let button = Button::new(SharedString::from(format!("{group}-button")))
-            .small()
             .label(join_label(step))
             .accessibility_label(counted(&join_label(step), &team.name))
             .disabled(matches!(step, Some(JoinStep::Joining | JoinStep::Joined)))

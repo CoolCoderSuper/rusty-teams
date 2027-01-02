@@ -486,7 +486,7 @@ impl OrganizationView {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .hover(|button| button.bg(theme::row_hover()))
-                    .child(icon(IconName::Close, 16., theme::text_soft()))
+                    .child(icon(IconName::Close, 18., theme::text_soft()))
                     .icon_button_named(tr("common.close"))
                     .on_press(cx.listener(|this, _, _, cx| {
                         this.app

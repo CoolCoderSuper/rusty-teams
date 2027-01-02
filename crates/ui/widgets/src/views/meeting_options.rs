@@ -8,7 +8,7 @@ use calling::meeting_options::{LabelChoice, LabelOption};
 use calling::{CoOrganizers, MeetingOptions};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Disableable as _, Icon,
+    Disableable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -67,7 +67,7 @@ fn choice_row(
     let dropdown = Button::new(id)
         .accessibility_label(joined([label.clone(), chosen.clone()]))
         .label(chosen)
-        .icon(IconName::ChevronDown)
+        .dropdown_caret(true)
         .ghost()
         .h(px(FIELD_HEIGHT))
         .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, _| {
@@ -102,7 +102,7 @@ pub fn label_menu(
     button
         .accessibility_label(joined([tr("calendar.peek.sensitivity"), title.clone()]))
         .label(title)
-        .icon(IconName::ChevronDown)
+        .dropdown_caret(true)
         .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, _| {
             let popup = popup
                 .min_w(px(DROPDOWN_WIDTH))
@@ -178,13 +178,8 @@ pub(super) fn people_dropdown(
         .h(px(FIELD_HEIGHT))
         .max_w(px(CO_ORGANIZERS_WIDTH))
         .disabled(current.people.is_empty())
-        .child(
-            h_flex()
-                .min_w_0()
-                .gap(px(6.))
-                .child(Icon::new(IconName::ChevronDown).flex_none())
-                .child(div().min_w_0().truncate().child(label.clone())),
-        )
+        .label(label.clone())
+        .dropdown_caret(true)
         .accessibility_label(spoken)
         .dropdown_menu_with_anchor(anchor, move |popup, _, _| {
             let shown = Rc::new(RefCell::new(current.clone()));

@@ -2221,7 +2221,7 @@ pub fn side_panel(
                         .tooltip(move |window, cx| {
                             Tooltip::new(close_tooltip.clone()).build(window, cx)
                         })
-                        .child(icon(IconName::Close, 14., theme::text_muted()))
+                        .child(icon(IconName::Close, 18., theme::text_muted()))
                         .on_press(move |_, _, cx| on_close(cx)),
                 ),
         )
