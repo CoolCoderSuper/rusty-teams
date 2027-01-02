@@ -10,8 +10,8 @@ use teams_core::roster_event::{RosterChange, RosterEvent, SharedHistory, merge_m
 
 use crate::app_state::{AppState, NewChatStart, Selection, chat_title};
 use crate::data::existing_one_on_one;
-use crate::newest_save::{AfterSave, NewestSave};
 use crate::notice::{NoticeAction, short_error, truncated};
+use crate::saved_setting::{NameOfGroup, NotificationsOfChannel, SavedSetting as _};
 use crate::sidebar_model::{
     Section, SectionInput, Step, build_sections, next_chat_id, step_id, step_unread_id,
     visible_chat_ids,
@@ -442,78 +442,8 @@ impl AppState {
         notifications: ChannelNotifications,
         cx: &mut Context<Self>,
     ) {
-        let Some(shown) = self.channel_notifications(channel_id) else {
-            return;
-        };
-        // The list can show an older choice for a moment, as the engine stores what it sent.
-        let chosen = (self.channel_notification_saves.get(channel_id)).and_then(NewestSave::newest);
-        let previous = chosen.copied().unwrap_or(shown);
-        if previous == notifications {
-            return;
-        }
-        let Some(engine_or_demo) = self.chat_action_engine(cx) else {
-            return;
-        };
-        let _ = self
-            .store
-            .set_channel_notifications(channel_id, notifications);
-        self.show_changed_teams(cx);
-        let Some(engine) = engine_or_demo else {
-            return;
-        };
-        let saves = &mut self.channel_notification_saves;
-        let save = saves.entry(channel_id.to_owned()).or_default();
-        if save.start(previous, notifications) {
-            self.send_channel_notifications(engine, channel_id.to_owned(), notifications, cx);
-        }
-    }
-
-    fn send_channel_notifications(
-        &mut self,
-        engine: std::sync::Arc<crate::backend::Engine>,
-        channel_id: String,
-        sent: ChannelNotifications,
-        cx: &mut Context<Self>,
-    ) {
-        let (sender, id) = (engine.clone(), channel_id.clone());
-        let answer =
-            crate::runtime::spawn(async move { sender.set_channel_notifications(&id, sent).await });
-        cx.spawn(async move |this, cx| {
-            let failure = match answer.await {
-                Ok(Ok(())) => None,
-                Ok(Err(error)) => Some(short_error(&error)),
-                Err(_) => Some(app_base::ui_locale::tr("state.cancelled")),
-            };
-            this.update(cx, |state, cx| {
-                let Some(save) = state.channel_notification_saves.get_mut(&channel_id) else {
-                    return;
-                };
-                let after = save.finish(sent, failure.is_none());
-                let (AfterSave::Done(shown)
-                | AfterSave::SendNewest(shown)
-                | AfterSave::GoBack(shown)) = after;
-                // The engine has stored what it sent.
-                let _ = state.store.set_channel_notifications(&channel_id, shown);
-                state.show_changed_teams(cx);
-                match after {
-                    AfterSave::SendNewest(newest) => {
-                        let engine = state.engine.clone().unwrap_or(engine);
-                        return state.send_channel_notifications(engine, channel_id, newest, cx);
-                    }
-                    AfterSave::GoBack(_) => {
-                        let label = app_base::ui_locale::tr("state.label.change_notifications");
-                        let reason = failure.unwrap_or_default();
-                        let values = [("label", label.as_str()), ("reason", reason.as_str())];
-                        let text = app_base::ui_locale::tr_with("state.action_failed", &values);
-                        state.raise_notice(text, None, cx);
-                    }
-                    AfterSave::Done(_) => {}
-                }
-                state.channel_notification_saves.remove(&channel_id);
-            })
-            .ok();
-        })
-        .detach();
+        let setting = NotificationsOfChannel(channel_id.to_owned());
+        self.choose(setting, notifications, cx);
     }
 
     pub fn channel_notifications(&self, channel_id: &str) -> Option<ChannelNotifications> {
@@ -607,7 +537,7 @@ impl AppState {
         self.run_chat_action(
             app_base::ui_locale::tr("state.label.accept_chat"),
             async move { engine.accept_chat(&chat_id, person_id.as_deref()).await },
-            move |state, cx| state.take_back(&chat.id, |now| now.request = chat.request, cx),
+            move |state, cx| state.change_chat(&chat.id, |now| now.request = chat.request, cx),
             move |state, cx| state.read_kept_unread(&accepted_id, cx),
             cx,
         );
@@ -687,7 +617,7 @@ impl AppState {
                 let Some((place, member)) = removed else {
                     return;
                 };
-                state.take_back(
+                state.change_chat(
                     &chat.id,
                     |now| {
                         if !now.members.iter().any(|one| one.user_id == member.user_id) {
@@ -743,9 +673,9 @@ impl AppState {
         );
     }
 
-    /// Undoes one change of a chat that Teams did not take. Anything else in the chat may have
-    /// changed while the request ran, and stays.
-    fn take_back(
+    /// Changes one thing of a chat, such as what Teams did not take. Anything else in the chat may
+    /// have changed while a request ran, and stays.
+    pub(crate) fn change_chat(
         &mut self,
         chat_id: &str,
         undo: impl FnOnce(&mut ChatRecord),
@@ -776,7 +706,7 @@ impl AppState {
                 chat.bots.push(agent);
             }
         };
-        self.take_back(chat_id, undo, cx);
+        self.change_chat(chat_id, undo, cx);
     }
 
     pub fn add_chat_members(
@@ -813,7 +743,7 @@ impl AppState {
                     .await
             },
             move |state, cx| {
-                state.take_back(
+                state.change_chat(
                     &chat.id,
                     |now| now.members.retain(|one| !added.contains(&one.user_id)),
                     cx,
@@ -908,17 +838,14 @@ impl AppState {
             return;
         };
         let topic = topic.trim().to_owned();
-        if topic == chat.title.trim() || chatsvc::topic_problem(&topic).is_some() {
+        let setting = NameOfGroup(chat_id.to_owned());
+        // While a name is saved, the one that shows can be older than the last choice.
+        let is_saving = setting.save(self).newest().is_some();
+        let is_same = topic == chat.title.trim() && !is_saving;
+        if is_same || chatsvc::topic_problem(&topic).is_some() {
             return;
         }
-        let Some(engine_or_demo) = self.chat_action_engine(cx) else {
-            return;
-        };
-        let mut renamed = chat.clone();
-        renamed.title = topic.clone();
-        let _ = self.store.upsert_chats(std::slice::from_ref(&renamed));
-        self.show_changed_chat(chat_id, cx);
-        let Some(engine) = engine_or_demo else {
+        if self.choose(setting, topic.clone(), cx) {
             let me = self.directory.me.as_ref();
             let event = RosterEvent {
                 change: RosterChange::Renamed,
@@ -928,30 +855,11 @@ impl AppState {
                 member_names: Vec::new(),
                 unknown_members: 0,
                 history: SharedHistory::None,
-                topic: (!topic.is_empty()).then(|| topic.clone()),
+                topic: (!topic.is_empty()).then_some(topic),
                 app_name: None,
             };
             self.store_demo_roster_line(chat_id, &event, cx);
-            return;
-        };
-        let owned_id = chat_id.to_owned();
-        self.run_chat_action(
-            app_base::ui_locale::tr("state.label.rename_group"),
-            async move { engine.rename_chat(&owned_id, &topic).await },
-            move |state, cx| {
-                state.take_back(
-                    &chat.id,
-                    |now| {
-                        if now.title == renamed.title {
-                            now.title = chat.title.clone();
-                        }
-                    },
-                    cx,
-                );
-            },
-            |_, _| {},
-            cx,
-        );
+        }
     }
 
     /// Teams' "Change picture" on a group chat, with the picture from `teams_core::prepare_group_picture`.
@@ -1655,63 +1563,6 @@ mod tests {
         let now = shown(state);
         state.reload_sidebar(cx);
         assert_eq!(now, shown(state));
-    }
-
-    #[gpui_kit::test]
-    fn two_quick_choices_for_a_channel_that_fail_go_back_to_the_first_value(
-        cx: &mut TestAppContext,
-    ) {
-        use store::ChannelNotifications;
-
-        cx.executor().allow_parking();
-        cx.update(gpui_kit::init);
-        let store = Arc::new(Store::open_in_memory().unwrap());
-        let team = store::TeamRecord {
-            id: "t1".into(),
-            name: "Team".into(),
-        };
-        let channel = store::ChannelRecord {
-            id: "c1".into(),
-            team_id: "t1".into(),
-            name: "General".into(),
-            membership_type: None,
-            last_message_at: None,
-            unread: false,
-        };
-        store.upsert_teams(&[team]).unwrap();
-        store.upsert_channels(&[channel]).unwrap();
-        let engine = crate::app_state::failing_test_engine(store.clone());
-        let app = cx.new(|_| AppState::new(store, Mode::default()));
-        let replies = ChannelNotifications {
-            include_replies: true,
-            ..Default::default()
-        };
-        let off = ChannelNotifications::default().with_level(store::ChannelNotificationLevel::Off);
-        let before = app.update(cx, |state, cx| {
-            state.engine = Some(engine);
-            state.reload_sidebar(cx);
-            let before = state.channel_notifications("c1").unwrap();
-            assert!(before != off && before != replies);
-            state.set_channel_notifications("c1", replies, cx);
-            state.set_channel_notifications("c1", off, cx);
-            // The engine stores what it sent, and the list is read again.
-            state
-                .store
-                .set_channel_notifications("c1", replies)
-                .unwrap();
-            state.reload_sidebar(cx);
-            before
-        });
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while app.read_with(cx, |state, _| !state.channel_notification_saves.is_empty()) {
-            assert!(std::time::Instant::now() < end, "never answered");
-            cx.run_until_parked();
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        app.read_with(cx, |state, _| {
-            assert_eq!(state.channel_notifications("c1"), Some(before));
-            assert!(state.notice.is_some());
-        });
     }
 
     #[gpui_kit::test]

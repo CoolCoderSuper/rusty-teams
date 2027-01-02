@@ -3,6 +3,7 @@ use std::future::Future;
 use gpui_kit::*;
 
 use crate::app_state::AppState;
+use crate::saved_setting::{ChannelShown, TeamShown};
 use crate::sidebar_model::channel_shown;
 use crate::team_admin::{ChannelAdmin, ChannelArchive};
 
@@ -417,49 +418,11 @@ impl AppState {
             );
             return;
         }
-        let Some(engine_or_demo) = self.chat_action_engine(cx) else {
-            return;
-        };
-        let _ = self.store.set_channel_hidden(channel_id, !shown);
-        self.show_changed_teams(cx);
-        let Some(engine) = engine_or_demo else {
-            return;
-        };
-        let owned_id = channel_id.to_owned();
-        let revert_id = owned_id.clone();
-        self.run_channel_action(
-            channel_visibility_failure(shown),
-            async move { engine.set_channel_shown(&owned_id, shown).await },
-            move |state, cx| {
-                let _ = state.store.set_channel_hidden(&revert_id, shown);
-                state.show_changed_teams(cx);
-            },
-            None,
-            cx,
-        );
+        self.choose(ChannelShown(channel_id.to_owned()), shown, cx);
     }
 
     pub fn set_team_shown(&mut self, team_id: &str, shown: bool, cx: &mut Context<Self>) {
-        let Some(engine_or_demo) = self.chat_action_engine(cx) else {
-            return;
-        };
-        let _ = self.store.set_team_hidden(team_id, !shown);
-        self.show_changed_teams(cx);
-        let Some(engine) = engine_or_demo else {
-            return;
-        };
-        let owned_id = team_id.to_owned();
-        let revert_id = owned_id.clone();
-        self.run_channel_action(
-            team_visibility_failure(shown),
-            async move { engine.set_team_shown(&owned_id, shown).await },
-            move |state, cx| {
-                let _ = state.store.set_team_hidden(&revert_id, shown);
-                state.show_changed_teams(cx);
-            },
-            None,
-            cx,
-        );
+        self.choose(TeamShown(team_id.to_owned()), shown, cx);
     }
 
     pub fn copy_channel_link(&mut self, channel_id: &str, cx: &mut Context<Self>) {

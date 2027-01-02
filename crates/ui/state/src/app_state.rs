@@ -484,9 +484,8 @@ pub struct AppState {
     pub(crate) keep_unread: HashSet<String>,
     /// The chats with a request to mark them as unread on its way.
     pub(crate) unread_marks: HashMap<String, crate::chat_actions::UnreadMark>,
-    /// The channels whose notifications are being saved.
-    pub(crate) channel_notification_saves:
-        HashMap<String, crate::newest_save::NewestSave<store::ChannelNotifications>>,
+    /// Settings that are being saved one value at a time.
+    pub(crate) setting_saves: crate::saved_setting::SettingSaves,
     /// The chats with a request to mute or unmute them on its way.
     pub(crate) mute_writes: HashMap<String, crate::chat_actions::MuteWrite>,
     /// The main window shows a page such as the calendar in place of the selected conversation.
@@ -1135,7 +1134,7 @@ impl AppState {
             followed_changes: Vec::new(),
             keep_unread: HashSet::new(),
             unread_marks: HashMap::new(),
-            channel_notification_saves: HashMap::new(),
+            setting_saves: Default::default(),
             mute_writes: HashMap::new(),
             conversation_covered: false,
             restorable_deletes,

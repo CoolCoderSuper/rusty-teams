@@ -53,6 +53,17 @@ impl<T: Clone + PartialEq> NewestSave<T> {
         self.running.as_ref().map(|values| &values.newest)
     }
 
+    /// For a save that failed, before `finish`: `shown` is somebody else's value if it is none of
+    /// these, and then that is what the service has.
+    pub fn found(&mut self, shown: T, sent: &T) {
+        if let Some(values) = &mut self.running
+            && shown != *sent
+            && shown != values.newest
+        {
+            values.saved = shown;
+        }
+    }
+
     pub fn finish(&mut self, sent: T, worked: bool) -> AfterSave<T> {
         let Some(mut values) = self.running.take() else {
             return AfterSave::Done(sent);
@@ -100,6 +111,17 @@ mod tests {
         save.start(3, 4);
         assert_eq!(save.finish(3, false), AfterSave::SendNewest(4));
         assert_eq!(save.finish(4, false), AfterSave::GoBack(2));
+    }
+
+    #[test]
+    fn a_failure_goes_back_to_what_somebody_else_saved() {
+        let mut save = NewestSave::default();
+        save.start(1, 2);
+        save.start(2, 3);
+        save.found(9, &2);
+        assert_eq!(save.finish(2, false), AfterSave::SendNewest(3));
+        save.found(3, &3);
+        assert_eq!(save.finish(3, false), AfterSave::GoBack(9));
     }
 
     #[test]

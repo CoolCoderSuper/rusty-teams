@@ -103,6 +103,7 @@ pub mod restorable_deletes;
 pub mod rows;
 mod safe_links;
 pub mod saved_pictures;
+mod saved_setting;
 pub mod scheduled;
 pub mod scheduled_rows;
 pub mod search_page;

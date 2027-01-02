@@ -3,6 +3,7 @@ use gpui_kit::Context;
 use crate::app_state::AppState;
 use crate::emoticons;
 use crate::rows::custom_emoji_image;
+use crate::saved_setting::DefaultReactions;
 
 /// What the reaction bar shows for each saved id: a glyph, or the key itself for an org emoji.
 pub fn quick_reaction_glyphs(reaction_ids: &[String], skin_tone: u8) -> Vec<String> {
@@ -71,25 +72,7 @@ impl AppState {
     }
 
     pub fn set_default_reactions(&mut self, reaction_ids: Vec<String>, cx: &mut Context<Self>) {
-        let Some(engine_or_demo) = self.chat_action_engine(cx) else {
-            return;
-        };
-        let previous = self.default_reactions();
-        let _ = teams_core::store_account_default_reactions(&self.store, Some(&reaction_ids));
-        self.changed(cx);
-        let Some(engine) = engine_or_demo else {
-            return;
-        };
-        self.run_chat_action(
-            app_base::ui_locale::tr("state.label.default_reactions"),
-            async move { engine.set_default_reactions(&reaction_ids).await },
-            move |state, cx| {
-                let _ = teams_core::store_account_default_reactions(&state.store, Some(&previous));
-                state.changed(cx);
-            },
-            |_, _| {},
-            cx,
-        );
+        self.choose(DefaultReactions, reaction_ids, cx);
     }
 }
 
