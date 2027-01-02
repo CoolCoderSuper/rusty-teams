@@ -16,6 +16,7 @@ use teams_core::{
 use crate::app_state::{AppEvent, AppState};
 use crate::backend::Engine;
 use crate::data::{PresenceKind, shown_presence};
+use crate::local_change::LocalChange;
 
 pub const NOTE_LIMIT: usize = 280;
 pub const NOTE_DURATIONS: [NoteDuration; 5] = [
@@ -196,6 +197,68 @@ pub fn demo_status() -> PresenceStatus {
     }
 }
 
+#[derive(Clone)]
+struct ShownAvailability {
+    forced: Option<ForcedAvailability>,
+    availability: String,
+    /// The colour of the own picture, for when the status was never read.
+    picture: PresenceKind,
+}
+
+impl ShownAvailability {
+    fn of(status: &PresenceStatus) -> Self {
+        ShownAvailability {
+            forced: status.forced,
+            availability: status.availability.clone(),
+            picture: PresenceKind::Unknown,
+        }
+    }
+
+    fn kind(&self) -> Option<ForcedKind> {
+        self.forced.map(|forced| forced.kind)
+    }
+}
+
+/// The changes of the own status that are on their way to Teams. Each part is saved on its own, so
+/// one that fails leaves the others alone.
+#[derive(Default)]
+pub(crate) struct StatusChanges {
+    availability: LocalChange<ShownAvailability>,
+    note: LocalChange<Option<StatusNote>>,
+    work_location: LocalChange<Option<WorkLocation>>,
+}
+
+/// Clearing the location set for today brings back the planned one.
+fn is_planned_after_clearing(chosen: Option<WorkLocation>, read: Option<WorkLocation>) -> bool {
+    chosen.is_none() && read.is_some_and(|read| read.source != WorkLocationSource::Set)
+}
+
+impl StatusChanges {
+    /// Puts what was chosen here over what Teams has, until Teams has answered.
+    fn read(&mut self, status: &mut PresenceStatus) {
+        let read = ShownAvailability::of(status);
+        if let Some(chosen) = self.availability.newest()
+            && chosen.kind() != read.kind()
+        {
+            status.forced = chosen.forced;
+            status.availability = chosen.availability.clone();
+        }
+        self.availability.read(read);
+        let note = status.note.clone();
+        if let Some(chosen) = self.note.newest() {
+            status.note = chosen.clone();
+        }
+        self.note.read(note);
+        let work_location = status.work_location;
+        if let Some(chosen) = self.work_location.newest()
+            && !is_planned_after_clearing(*chosen, work_location)
+        {
+            status.work_location = *chosen;
+        }
+        self.work_location.read(work_location);
+    }
+}
+
 /// The live connection of a personal account, and the one its own status is followed on.
 #[derive(Default)]
 pub(crate) struct PersonalPresence {
@@ -259,6 +322,7 @@ impl AppState {
     }
 
     pub fn apply_own_status(&mut self, mut status: PresenceStatus, cx: &mut Context<Self>) {
+        self.status_changes.read(&mut status);
         let now = Utc::now();
         let new_server = (status.out_of_office, status.out_of_office_note.clone());
         let can_refresh =
@@ -315,9 +379,11 @@ impl AppState {
                 None => return,
             },
         };
-        let previous_status = self.own_status.clone();
-        let previous_presence = self.own_presence_kind();
-        self.own_status = with_forced(&previous_status, forced);
+        let before = ShownAvailability {
+            picture: self.own_presence_kind(),
+            ..ShownAvailability::of(&self.own_status)
+        };
+        self.own_status = with_forced(&self.own_status, forced);
         if let Some(forced) = forced {
             let kind =
                 presence_kind_for(forced.kind).with_out_of_office(self.own_status.out_of_office);
@@ -326,10 +392,13 @@ impl AppState {
         if personal.is_none() && engine_or_demo.is_none() {
             return;
         }
+        let wanted = ShownAvailability::of(&self.own_status);
+        let mut turn = (self.status_changes.availability).start(before, wanted.clone());
         let endpoint_id = self.personal_presence.endpoint_id();
         self.run_chat_action(
             app_base::ui_locale::tr("state.label.status"),
             async move {
+                turn.come().await;
                 if let Some(session) = personal {
                     chatsvc::personal::presence_service(&session, endpoint_id)
                         .set_availability(forced.as_ref())
@@ -340,11 +409,9 @@ impl AppState {
                     None => Ok(()),
                 }
             },
+            |state, cx| state.availability_sent(None, cx),
             move |state, cx| {
-                state.own_status = previous_status;
-                state.show_own_presence(previous_presence, cx);
-            },
-            |state, cx| {
+                state.availability_sent(Some(wanted), cx);
                 if state.personal_session.is_some() {
                     state.refresh_own_status(cx);
                 }
@@ -357,24 +424,72 @@ impl AppState {
         let Some(engine_or_demo) = self.own_status_engine(cx) else {
             return;
         };
-        let previous_status = self.own_status.clone();
-        self.own_status = with_note(&previous_status, note.clone());
+        let before = self.own_status.note.clone();
+        self.own_status = with_note(&self.own_status, note.clone());
         cx.emit(AppEvent::Directory);
         cx.notify();
         let Some(engine) = engine_or_demo else {
             return;
         };
+        let mut turn = self.status_changes.note.start(before, note.clone());
+        let sent = note.clone();
         self.run_chat_action(
             app_base::ui_locale::tr("state.label.status_message"),
-            async move { engine.set_own_status_note(note).await },
-            move |state, cx| {
-                state.own_status = previous_status;
-                cx.emit(AppEvent::Directory);
-                cx.notify();
+            async move {
+                turn.come().await;
+                engine.set_own_status_note(note).await
             },
-            |_, _| {},
+            |state, cx| state.note_sent(None, cx),
+            move |state, cx| state.note_sent(Some(sent), cx),
             cx,
         );
+    }
+
+    /// The colour of the own picture while a status that was chosen here is on its way.
+    pub(crate) fn chosen_presence(&self) -> Option<PresenceKind> {
+        let forced = self.status_changes.availability.newest()?.forced?;
+        Some(presence_kind_for(forced.kind).with_out_of_office(self.own_status.out_of_office))
+    }
+
+    fn availability_sent(&mut self, sent: Option<ShownAvailability>, cx: &mut Context<Self>) {
+        // What a reset leads to is only known from Teams.
+        let read = self.status_changes.availability.saved().cloned();
+        let sent = sent.map(|sent| match read {
+            Some(read) if sent.forced.is_none() && read.forced.is_none() => read,
+            _ => sent,
+        });
+        if let Some(saved) = self.status_changes.availability.finish(sent) {
+            self.own_status.forced = saved.forced;
+            self.own_status.availability = saved.availability;
+            let kind = if saved.forced.is_none() && self.own_status.availability.is_empty() {
+                saved.picture
+            } else {
+                crate::out_of_office::restored_own_presence_kind(&self.own_status)
+                    .with_out_of_office(self.own_status.out_of_office)
+            };
+            self.show_own_presence(kind, cx);
+        }
+    }
+
+    fn note_sent(&mut self, sent: Option<Option<StatusNote>>, cx: &mut Context<Self>) {
+        if let Some(saved) = self.status_changes.note.finish(sent) {
+            self.own_status.note = saved;
+            cx.emit(AppEvent::Directory);
+            cx.notify();
+        }
+    }
+
+    fn work_location_sent(&mut self, sent: Option<Option<WorkLocation>>, cx: &mut Context<Self>) {
+        let read = self.status_changes.work_location.saved().copied();
+        let sent = sent.map(|sent| match read {
+            Some(read) if is_planned_after_clearing(sent, read) => read,
+            _ => sent,
+        });
+        if let Some(saved) = self.status_changes.work_location.finish(sent) {
+            self.own_status.work_location = saved;
+            cx.emit(AppEvent::Directory);
+            cx.notify();
+        }
     }
 
     pub fn set_own_work_location(
@@ -385,27 +500,30 @@ impl AppState {
         let Some(engine_or_demo) = self.own_status_engine(cx) else {
             return;
         };
-        let previous_status = self.own_status.clone();
+        let before = self.own_status.work_location;
         let optimistic = kind.map(|kind| WorkLocation {
             kind,
             source: WorkLocationSource::Set,
         });
-        self.own_status = with_work_location(&previous_status, optimistic);
+        self.own_status = with_work_location(&self.own_status, optimistic);
         cx.emit(AppEvent::Directory);
         cx.notify();
         let Some(engine) = engine_or_demo else {
             return;
         };
         let location = kind.map(|kind| (kind, end_of_day(&chrono::Local::now())));
-        let receiver =
-            crate::runtime::spawn(async move { engine.set_own_work_location(location).await });
+        let mut turn = (self.status_changes.work_location).start(before, optimistic);
+        let receiver = crate::runtime::spawn(async move {
+            turn.come().await;
+            engine.set_own_work_location(location).await
+        });
         cx.spawn(async move |this, cx| {
             let succeeded = matches!(receiver.await, Ok(Ok(())));
             this.update(cx, |state, cx| {
+                state.work_location_sent(succeeded.then_some(optimistic), cx);
                 if succeeded {
                     return;
                 }
-                state.own_status = previous_status;
                 state.raise_notice(
                     app_base::ui_locale::tr("status.work_location_failed"),
                     None,
@@ -451,6 +569,7 @@ impl AppState {
                 if let Some(me) = state.directory.me.clone() {
                     state.directory.set_activity(&me.user_id, activity);
                 }
+                let kind = state.chosen_presence().unwrap_or(kind);
                 state.show_own_presence(kind, cx);
             });
         })
@@ -519,16 +638,21 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use chrono::{DateTime, Duration, FixedOffset, TimeZone, Utc};
+    use gpui_kit::{AppContext as _, TestAppContext};
     use teams_core::{
-        ForcedAvailability, ForcedKind, PresenceStatus, WorkLocation, WorkLocationKind,
+        ForcedAvailability, ForcedKind, PresenceStatus, StatusNote, WorkLocation, WorkLocationKind,
         WorkLocationSource,
     };
 
     use super::{
-        NoteDuration, STATUS_CHOICES, StateSummary, StatusDuration, choice_label, duration_target,
-        end_of_day, end_of_week, state_summary, until_label, with_forced, work_location_label,
+        NoteDuration, STATUS_CHOICES, ShownAvailability, StateSummary, StatusDuration,
+        choice_label, duration_target, end_of_day, end_of_week, state_summary, until_label,
+        with_forced, work_location_label,
     };
+    use crate::app_state::{AppState, Mode, test_engine};
     use crate::data::PresenceKind;
 
     fn zone() -> FixedOffset {
@@ -726,5 +850,182 @@ mod tests {
             ]
         );
         assert_eq!(NoteDuration::DEFAULT, NoteDuration::Today);
+    }
+
+    fn busy() -> ForcedAvailability {
+        ForcedAvailability {
+            kind: ForcedKind::Busy,
+            expires_at: None,
+        }
+    }
+
+    fn note(text: &str) -> StatusNote {
+        StatusNote {
+            text: text.to_owned(),
+            show_when_messaged: false,
+            expires_at: None,
+            mentions: Vec::new(),
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_status_that_fails_leaves_a_newer_note_alone(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(store::Store::open_in_memory().unwrap());
+        let engine = test_engine(store.clone());
+        let app = cx.new(|_| AppState::new(store, Mode::default()));
+        app.update(cx, |state, cx| {
+            state.engine = Some(engine);
+            state.set_own_availability(Some(busy()), cx);
+            state.set_own_status_note(Some(note("Lunch")), cx);
+            state.availability_sent(None, cx);
+            assert_eq!(state.own_status.forced, None);
+            assert_eq!(state.own_status.note, Some(note("Lunch")));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_answer_to_the_first_status_does_not_hide_the_second(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(store::Store::open_in_memory().unwrap());
+        let engine = test_engine(store.clone());
+        let app = cx.new(|_| AppState::new(store, Mode::default()));
+        app.update(cx, |state, cx| {
+            state.engine = Some(engine);
+            let away = ForcedAvailability {
+                kind: ForcedKind::Away,
+                expires_at: None,
+            };
+            state.set_own_availability(Some(busy()), cx);
+            let first = ShownAvailability::of(&state.own_status);
+            state.set_own_availability(Some(away), cx);
+            state.set_own_status_note(Some(note("Lunch")), cx);
+            let on_teams = with_forced(&PresenceStatus::default(), Some(busy()));
+            state.availability_sent(Some(first), cx);
+            state.apply_own_status(on_teams, cx);
+            assert_eq!(state.own_status.forced, Some(away));
+            assert_eq!(state.own_status.note, Some(note("Lunch")));
+            assert_eq!(state.chosen_presence(), Some(PresenceKind::Away));
+            state.availability_sent(None, cx);
+            assert_eq!(state.own_status.forced, Some(busy()));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_failure_after_a_reset_goes_back_to_what_the_reset_led_to(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(store::Store::open_in_memory().unwrap());
+        let engine = test_engine(store.clone());
+        let app = cx.new(|_| AppState::new(store, Mode::default()));
+        app.update(cx, |state, cx| {
+            state.engine = Some(engine);
+            state.own_status = with_forced(&PresenceStatus::default(), Some(busy()));
+            state.set_own_availability(None, cx);
+            let reset = ShownAvailability::of(&state.own_status);
+            state.set_own_availability(Some(busy()), cx);
+            state.apply_own_status(super::demo_status(), cx);
+            state.availability_sent(Some(reset), cx);
+            state.availability_sent(None, cx);
+            assert_eq!(state.own_status, super::demo_status());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_own_picture_follows_what_was_chosen_and_goes_back(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(store::Store::open_in_memory().unwrap());
+        let engine = test_engine(store.clone());
+        let app = cx.new(|_| AppState::new(store, Mode::default()));
+        app.update(cx, |state, cx| {
+            state.engine = Some(engine);
+            state.directory.me = Some(crate::data::Person {
+                user_id: "me".into(),
+                display_name: "Me".into(),
+            });
+            state
+                .directory
+                .set_presence("me", PresenceKind::DoNotDisturb);
+            state.set_own_availability(Some(busy()), cx);
+            assert_eq!(state.own_presence_kind(), PresenceKind::Busy);
+            state.availability_sent(None, cx);
+            assert_eq!(state.own_presence_kind(), PresenceKind::DoNotDisturb);
+
+            state.own_status = super::demo_status();
+            state.set_own_availability(Some(busy()), cx);
+            state.availability_sent(None, cx);
+            assert_eq!(state.own_presence_kind(), PresenceKind::Available);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn clearing_the_work_location_shows_the_planned_one(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(store::Store::open_in_memory().unwrap());
+        let engine = test_engine(store.clone());
+        let app = cx.new(|_| AppState::new(store, Mode::default()));
+        app.update(cx, |state, cx| {
+            state.engine = Some(engine);
+            let planned = Some(WorkLocation {
+                kind: WorkLocationKind::Office,
+                source: WorkLocationSource::Scheduled,
+            });
+            state.set_own_work_location(None, cx);
+            state.set_own_work_location(Some(WorkLocationKind::Remote), cx);
+            state.apply_own_status(
+                PresenceStatus {
+                    work_location: planned,
+                    ..super::demo_status()
+                },
+                cx,
+            );
+            assert_ne!(state.own_status.work_location, planned);
+            state.work_location_sent(Some(None), cx);
+            state.work_location_sent(None, cx);
+            assert_eq!(state.own_status.work_location, planned);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn every_change_waits_for_the_one_before(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        let store = Arc::new(store::Store::open_in_memory().unwrap());
+        let engine = crate::app_state::failing_test_engine(store.clone());
+        let app = cx.new(|_| AppState::new(store, Mode::default()));
+        let on_their_way = |state: &AppState| {
+            let changes = &state.status_changes;
+            [
+                changes.availability.newest().is_some(),
+                changes.note.newest().is_some(),
+                changes.work_location.newest().is_some(),
+            ]
+        };
+        let turns = app.update(cx, |state, cx| {
+            state.engine = Some(engine);
+            let shown = ShownAvailability::of(&state.own_status);
+            let changes = &mut state.status_changes;
+            let turns = (
+                changes.availability.start(shown.clone(), shown.clone()),
+                changes.note.start(None, None),
+                changes.work_location.start(None, None),
+            );
+            state.set_own_availability(Some(busy()), cx);
+            state.set_own_status_note(Some(note("Lunch")), cx);
+            state.set_own_work_location(Some(WorkLocationKind::Remote), cx);
+            state.availability_sent(Some(shown), cx);
+            state.note_sent(Some(None), cx);
+            state.work_location_sent(Some(None), cx);
+            turns
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        assert_eq!(app.read_with(cx, |state, _| on_their_way(state)), [true; 3]);
+        drop(turns);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.read_with(cx, |state, _| on_their_way(state)) != [false; 3] {
+            assert!(std::time::Instant::now() < end, "a change never went out");
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 }
