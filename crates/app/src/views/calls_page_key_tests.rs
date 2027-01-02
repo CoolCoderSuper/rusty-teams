@@ -174,7 +174,7 @@ fn enter_shows_the_details_and_back_returns_to_the_call(cx: &mut TestAppContext)
     for width in [1400., 1000.] {
         let (mut visual, _) = history(cx, width);
         visual.simulate_keystrokes("down down");
-        let call = row_with_the_keyboard(&mut visual);
+        let call = row_with_the_keyboard(&mut visual).0;
         visual.simulate_keystrokes("enter");
         visual.run_until_parked();
         assert!(
@@ -182,7 +182,7 @@ fn enter_shows_the_details_and_back_returns_to_the_call(cx: &mut TestAppContext)
                 .debug_bounds("shell/islands/main/calls-details")
                 .is_some()
         );
-        assert_eq!(row_with_the_keyboard(&mut visual), call);
+        assert_eq!(row_with_the_keyboard(&mut visual).0, call);
         tab_to_name(&mut visual, "Back");
         press_enter(&mut visual);
         assert!(
@@ -190,7 +190,7 @@ fn enter_shows_the_details_and_back_returns_to_the_call(cx: &mut TestAppContext)
                 .debug_bounds("shell/islands/main/calls-details")
                 .is_none()
         );
-        assert_eq!(row_with_the_keyboard(&mut visual), call, "{width}");
+        assert_eq!(row_with_the_keyboard(&mut visual).0, call, "{width}");
     }
 }
 
@@ -298,14 +298,14 @@ fn a_row_that_the_wheel_moved_away_keeps_the_keyboard(cx: &mut TestAppContext) {
 fn the_keyboard_starts_at_the_first_call_that_is_shown(cx: &mut TestAppContext) {
     let _english = locale_test_lock();
     let (mut visual, app) = history(cx, 1400.);
-    let first = row_with_the_keyboard(&mut visual);
+    let first = row_with_the_keyboard(&mut visual).0;
     visual.simulate_keystrokes("end shift-tab");
     assert_eq!(focused_name(&mut visual), SEARCH);
     visual.simulate_input("lindqvist");
     visual.run_until_parked();
     assert!(calls(&visual, &app).len() > 1);
     visual.simulate_keystrokes("tab");
-    assert_eq!(row_with_the_keyboard(&mut visual), first);
+    assert_eq!(row_with_the_keyboard(&mut visual).0, first);
     visual.simulate_keystrokes("shift-tab");
     visual.simulate_input("nobody");
     visual.run_until_parked();
@@ -398,17 +398,17 @@ fn after_the_menu_of_a_right_click_the_keys_go_on_from_its_row(cx: &mut TestAppC
 fn back_goes_to_its_call_after_the_page_was_left(cx: &mut TestAppContext) {
     let _english = locale_test_lock();
     let (mut visual, _) = history(cx, 1400.);
-    let first = row_with_the_keyboard(&mut visual);
+    let first = row_with_the_keyboard(&mut visual).0;
     visual.simulate_keystrokes("down down");
-    let call = row_with_the_keyboard(&mut visual);
+    let call = row_with_the_keyboard(&mut visual).0;
     visual.simulate_keystrokes("enter");
     visual.dispatch_action(OpenChatsTab);
     visual.run_until_parked();
     press(&mut visual, "Calls", AccessibleAction::Click);
     visual.run_until_parked();
     tab_to(&mut visual, HISTORY_CURSOR_TAG);
-    assert_eq!(row_with_the_keyboard(&mut visual), first);
+    assert_eq!(row_with_the_keyboard(&mut visual).0, first);
     tab_to_name(&mut visual, "Back");
     press_enter(&mut visual);
-    assert_eq!(row_with_the_keyboard(&mut visual), call);
+    assert_eq!(row_with_the_keyboard(&mut visual).0, call);
 }
