@@ -16,6 +16,7 @@ use serde_json::Value;
 use session::{App, Scope, Session};
 pub use teams_core::FileKind;
 use tokio::sync::{mpsc, watch};
+use tokio::task::AbortHandle;
 
 use crate::app_state::AppState;
 use crate::backend::Engine;
@@ -56,6 +57,7 @@ pub struct OwnDeck {
 struct Upload {
     name: String,
     percent: watch::Receiver<u8>,
+    running: AbortHandle,
 }
 
 impl OwnDeck {
@@ -208,7 +210,11 @@ impl AppState {
                 Err(error) => log::warn!("the upload of a deck failed: {error}"),
             }
         });
-        let upload = Upload { name, percent };
+        let upload = Upload {
+            name,
+            percent,
+            running: running.clone(),
+        };
         self.show_own_deck(file, Some(upload), cx);
         let content_id = self.own_deck().map(|deck| deck.content_id.clone());
         cx.spawn(async move |this, cx| {
@@ -232,6 +238,12 @@ impl AppState {
         let upload = deck.upload.as_ref()?;
         let waits = deck.content_id == content_id && deck.file.borrow().is_none();
         waits.then(|| (upload.name.clone(), *upload.percent.borrow()))
+    }
+
+    /// What was shared before the upload goes on.
+    pub fn cancel_deck_upload(&mut self, cx: &mut Context<Self>) {
+        self.drop_waiting_deck();
+        cx.notify();
     }
 
     fn show_own_deck(
@@ -345,7 +357,7 @@ impl AppState {
     /// Something else gets shared, so a deck that still gets ready must not replace it later.
     pub(super) fn drop_waiting_deck(&mut self) {
         if !self.decks.is_told {
-            self.decks.shown = None;
+            self.forget_own_deck();
         }
     }
 
@@ -363,7 +375,10 @@ impl AppState {
     }
 
     fn forget_own_deck(&mut self) {
-        self.decks.shown = None;
+        let shown = self.decks.shown.take();
+        if let Some(upload) = shown.as_ref().and_then(|deck| deck.upload.as_ref()) {
+            upload.running.abort();
+        }
         self.decks.is_told = false;
         self.decks.is_shared = false;
     }
@@ -529,7 +544,7 @@ mod tests {
     use calling::{CallControl, MeetingTarget};
     use gpui_kit::{Context, Entity, TestAppContext};
 
-    use super::{DeckPicture, demo_decks, upload_deck};
+    use super::{DeckPicture, Upload, demo_decks, runtime, upload_deck, watch};
     use crate::app_state::{AppState, WebViewProfile};
     use crate::call::actions::tests::{app_with_commands, live_meeting};
 
@@ -758,6 +773,39 @@ mod tests {
             assert!(state.deck_on_stage().is_none());
             assert_eq!(state.deck_upload(&deck.session_id), None);
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_cancelled_upload_stops_and_leaves_the_own_whiteboard_shared(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (app, mut control) = meeting(cx);
+        let (stopped, running) = runtime::spawn_abortable(std::future::pending::<()>());
+        app.update(cx, |state, cx| {
+            let board = ContentShare {
+                session_id: "board".into(),
+                presenter: None,
+                subject: String::new(),
+                url: Some("https://board.example".into()),
+                whiteboard: true,
+                app_id: None,
+                pass_through: None,
+                deck: None,
+            };
+            state.apply_call_update(7, CallUpdate::OwnBoard(Some(board)), cx);
+            let upload = Upload {
+                name: "Plans.pptx".into(),
+                percent: watch::channel(0).1,
+                running,
+            };
+            state.show_own_deck(watch::channel(None).1, Some(upload), cx);
+            assert!(state.own_deck().is_some());
+            state.cancel_deck_upload(cx);
+            assert!(state.own_deck().is_none());
+            assert!(!stops(&mut control));
+            assert!(state.call.as_ref().unwrap().model.own_board.is_some());
+        });
+        let handle = app_base::runtime::handle();
+        assert!(handle.block_on(stopped).is_err(), "the upload was stopped");
     }
 
     #[gpui_kit::test]

@@ -3,12 +3,13 @@
 
 use app_ui_kit::spoken::read_news;
 use app_viewers::views::web_board::{WebBoard, WebBoardEvent};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::v_flex;
 use gpui_kit::*;
 use state::call::board::{SharedBoard, shared_board_page};
 
 use crate::app_state::AppState;
-use crate::i18n::tr_with;
+use crate::i18n::{tr, tr_with};
 use crate::theme;
 
 const STAGE_RADIUS: f32 = 12.;
@@ -121,6 +122,11 @@ impl BoardView {
 impl Render for BoardView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let upload = self.app.read(cx).deck_upload(&self.session_id);
+        let cancel = Button::new("call-deck-upload-cancel")
+            .label(tr("common.cancel"))
+            .on_click(cx.listener(|board, _, _, cx| {
+                (board.app).update(cx, |state, cx| state.cancel_deck_upload(cx));
+            }));
         div()
             .id("call-board")
             .debug_selector(|| "call-board".into())
@@ -131,12 +137,14 @@ impl Render for BoardView {
             .overflow_hidden()
             .relative()
             .child(self.page.clone())
-            .children(upload.map(|(name, percent)| upload_words(name, percent)))
+            .children(
+                upload.map(|(name, percent)| upload_words(name, percent).child(cancel.mt(px(8.)))),
+            )
     }
 }
 
 /// Below the spinner of the page.
-fn upload_words(name: String, percent: u8) -> impl IntoElement {
+fn upload_words(name: String, percent: u8) -> Div {
     let words = tr_with(
         "attachments.uploading",
         &[("percent", &percent.to_string())],
