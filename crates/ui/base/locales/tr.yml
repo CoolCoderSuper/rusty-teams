@@ -3630,6 +3630,8 @@ image_menu:
   download: İndir
   share: Paylaş
 image_viewer:
+  previous: "Önceki resim"
+  next: "Sonraki resim"
   copy_image: Resmi kopyala (Ctrl C)
   forward: İlet
   forward_read_only: "Salt okunur mod: ileti iletilmedi"

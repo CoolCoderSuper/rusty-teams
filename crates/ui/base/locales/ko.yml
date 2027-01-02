@@ -3630,6 +3630,8 @@ image_menu:
   download: "다운로드"
   share: "공유"
 image_viewer:
+  previous: "이전 이미지"
+  next: "다음 이미지"
   copy_image: "이미지 복사(Ctrl C)"
   forward: "전달"
   forward_read_only: "읽기 전용 모드: 메시지가 전달되지 않음"

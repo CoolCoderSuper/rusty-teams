@@ -3630,6 +3630,8 @@ image_menu:
   download: "Λήψη"
   share: "Κοινή χρήση"
 image_viewer:
+  previous: "Προηγούμενη εικόνα"
+  next: "Επόμενη εικόνα"
   copy_image: "Αντιγραφή εικόνας (Ctrl C)"
   forward: "Προώθηση"
   forward_read_only: "Λειτουργία μόνο για ανάγνωση: το μήνυμα δεν προωθήθηκε"

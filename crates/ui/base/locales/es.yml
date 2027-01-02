@@ -1799,3 +1799,6 @@ chat_apps:
 meet:
   join_with_id: "Unirse con un id. de reunión"
   title: "Reunirse"
+image_viewer:
+  previous: "Imagen anterior"
+  next: "Imagen siguiente"

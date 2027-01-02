@@ -3630,6 +3630,8 @@ image_menu:
   download: "下載"
   share: "分享"
 image_viewer:
+  previous: "上一張圖片"
+  next: "下一張圖片"
   copy_image: "複製圖片 (Ctrl C)"
   forward: "轉寄"
   forward_read_only: "唯讀模式：未轉寄訊息"

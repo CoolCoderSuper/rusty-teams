@@ -3630,6 +3630,8 @@ image_menu:
   download: "Завантажити"
   share: "Поділитися"
 image_viewer:
+  previous: "Попереднє зображення"
+  next: "Наступне зображення"
   copy_image: "Копіювати зображення (Ctrl C)"
   forward: "Переслати"
   forward_read_only: "Режим лише читання: повідомлення не переслано"

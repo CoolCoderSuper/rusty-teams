@@ -3630,6 +3630,8 @@ image_menu:
   download: "Скачать"
   share: "Поделиться"
 image_viewer:
+  previous: "Предыдущее изображение"
+  next: "Следующее изображение"
   copy_image: "Копировать изображение (Ctrl C)"
   forward: "Переслать"
   forward_read_only: "Режим только для чтения: сообщение не переслано"

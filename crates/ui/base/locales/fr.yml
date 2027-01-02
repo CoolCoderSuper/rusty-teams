@@ -3630,6 +3630,8 @@ image_menu:
   download: "Télécharger"
   share: "Partager"
 image_viewer:
+  previous: "Image précédente"
+  next: "Image suivante"
   copy_image: "Copier l'image (Ctrl C)"
   forward: "Transférer"
   forward_read_only: "Mode lecture seule : message non transféré"

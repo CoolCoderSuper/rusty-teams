@@ -3630,6 +3630,8 @@ image_menu:
   download: "Stiahnuť"
   share: "Zdieľať"
 image_viewer:
+  previous: "Predchádzajúci obrázok"
+  next: "Nasledujúci obrázok"
   copy_image: "Kopírovať obrázok (Ctrl+C)"
   forward: "Preposlať"
   forward_read_only: "Režim iba na čítanie: správa nebola preposlaná"

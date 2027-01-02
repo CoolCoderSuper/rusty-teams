@@ -3630,6 +3630,8 @@ image_menu:
   download: Scarica
   share: Condividi
 image_viewer:
+  previous: "Immagine precedente"
+  next: "Immagine successiva"
   copy_image: Copia immagine (Ctrl C)
   forward: Inoltra
   forward_read_only: "Modalità di sola lettura: messaggio non inoltrato"

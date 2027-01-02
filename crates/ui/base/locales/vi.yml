@@ -3630,6 +3630,8 @@ image_menu:
   download: "Tải xuống"
   share: "Chia sẻ"
 image_viewer:
+  previous: "Ảnh trước"
+  next: "Ảnh tiếp theo"
   copy_image: "Sao chép hình ảnh (Ctrl C)"
   forward: "Chuyển tiếp"
   forward_read_only: "Chế độ chỉ đọc: tin nhắn chưa được chuyển tiếp"

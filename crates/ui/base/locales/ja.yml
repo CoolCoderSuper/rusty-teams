@@ -3201,6 +3201,8 @@ image_menu:
   download: "ダウンロード"
   share: "共有"
 image_viewer:
+  previous: "前の画像"
+  next: "次の画像"
   copy_image: "画像をコピー (Ctrl C)"
   forward: "転送"
   forward_read_only: "読み取り専用モード: メッセージは転送されていません"
