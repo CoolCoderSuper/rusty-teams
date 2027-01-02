@@ -71,6 +71,7 @@ pub mod manage_team_requests;
 pub mod manage_team_settings;
 pub mod manage_team_tags;
 pub mod message_actions;
+pub mod newest_save;
 pub mod notice;
 pub mod notify;
 pub mod org_actions;

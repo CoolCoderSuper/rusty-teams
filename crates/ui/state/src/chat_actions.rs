@@ -10,6 +10,7 @@ use teams_core::roster_event::{RosterChange, RosterEvent, SharedHistory, merge_m
 
 use crate::app_state::{AppState, NewChatStart, Selection, chat_title};
 use crate::data::existing_one_on_one;
+use crate::newest_save::{AfterSave, NewestSave};
 use crate::notice::{NoticeAction, short_error, truncated};
 use crate::sidebar_model::{
     Section, SectionInput, Step, build_sections, next_chat_id, step_id, step_unread_id,
@@ -441,9 +442,12 @@ impl AppState {
         notifications: ChannelNotifications,
         cx: &mut Context<Self>,
     ) {
-        let Some(previous) = self.channel_notifications(channel_id) else {
+        let Some(shown) = self.channel_notifications(channel_id) else {
             return;
         };
+        // The list can show an older choice for a moment, as the engine stores what it sent.
+        let chosen = (self.channel_notification_saves.get(channel_id)).and_then(NewestSave::newest);
+        let previous = chosen.copied().unwrap_or(shown);
         if previous == notifications {
             return;
         }
@@ -457,22 +461,59 @@ impl AppState {
         let Some(engine) = engine_or_demo else {
             return;
         };
-        let owned_id = channel_id.to_owned();
-        let revert_id = owned_id.clone();
-        self.run_chat_action(
-            app_base::ui_locale::tr("state.label.change_notifications"),
-            async move {
-                engine
-                    .set_channel_notifications(&owned_id, notifications)
-                    .await
-            },
-            move |state, cx| {
-                let _ = state.store.set_channel_notifications(&revert_id, previous);
+        let saves = &mut self.channel_notification_saves;
+        let save = saves.entry(channel_id.to_owned()).or_default();
+        if save.start(previous, notifications) {
+            self.send_channel_notifications(engine, channel_id.to_owned(), notifications, cx);
+        }
+    }
+
+    fn send_channel_notifications(
+        &mut self,
+        engine: std::sync::Arc<crate::backend::Engine>,
+        channel_id: String,
+        sent: ChannelNotifications,
+        cx: &mut Context<Self>,
+    ) {
+        let (sender, id) = (engine.clone(), channel_id.clone());
+        let answer =
+            crate::runtime::spawn(async move { sender.set_channel_notifications(&id, sent).await });
+        cx.spawn(async move |this, cx| {
+            let failure = match answer.await {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(short_error(&error)),
+                Err(_) => Some(app_base::ui_locale::tr("state.cancelled")),
+            };
+            this.update(cx, |state, cx| {
+                let Some(save) = state.channel_notification_saves.get_mut(&channel_id) else {
+                    return;
+                };
+                let after = save.finish(sent, failure.is_none());
+                let (AfterSave::Done(shown)
+                | AfterSave::SendNewest(shown)
+                | AfterSave::GoBack(shown)) = after;
+                // The engine has stored what it sent.
+                let _ = state.store.set_channel_notifications(&channel_id, shown);
                 state.show_changed_teams(cx);
-            },
-            |_, _| {},
-            cx,
-        );
+                match after {
+                    AfterSave::SendNewest(newest) => {
+                        let engine = state.engine.clone().unwrap_or(engine);
+                        return state.send_channel_notifications(engine, channel_id, newest, cx);
+                    }
+                    AfterSave::GoBack(_) => {
+                        let label = app_base::ui_locale::tr("state.label.change_notifications");
+                        let reason = failure.unwrap_or_default();
+                        let values = [("label", label.as_str()), ("reason", reason.as_str())];
+                        let text = app_base::ui_locale::tr_with("state.action_failed", &values);
+                        state.raise_notice(text, None, cx);
+                    }
+                    AfterSave::Done(_) => {}
+                }
+                state.channel_notification_saves.remove(&channel_id);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn channel_notifications(&self, channel_id: &str) -> Option<ChannelNotifications> {
@@ -1614,6 +1655,63 @@ mod tests {
         let now = shown(state);
         state.reload_sidebar(cx);
         assert_eq!(now, shown(state));
+    }
+
+    #[gpui_kit::test]
+    fn two_quick_choices_for_a_channel_that_fail_go_back_to_the_first_value(
+        cx: &mut TestAppContext,
+    ) {
+        use store::ChannelNotifications;
+
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let team = store::TeamRecord {
+            id: "t1".into(),
+            name: "Team".into(),
+        };
+        let channel = store::ChannelRecord {
+            id: "c1".into(),
+            team_id: "t1".into(),
+            name: "General".into(),
+            membership_type: None,
+            last_message_at: None,
+            unread: false,
+        };
+        store.upsert_teams(&[team]).unwrap();
+        store.upsert_channels(&[channel]).unwrap();
+        let engine = crate::app_state::failing_test_engine(store.clone());
+        let app = cx.new(|_| AppState::new(store, Mode::default()));
+        let replies = ChannelNotifications {
+            include_replies: true,
+            ..Default::default()
+        };
+        let off = ChannelNotifications::default().with_level(store::ChannelNotificationLevel::Off);
+        let before = app.update(cx, |state, cx| {
+            state.engine = Some(engine);
+            state.reload_sidebar(cx);
+            let before = state.channel_notifications("c1").unwrap();
+            assert!(before != off && before != replies);
+            state.set_channel_notifications("c1", replies, cx);
+            state.set_channel_notifications("c1", off, cx);
+            // The engine stores what it sent, and the list is read again.
+            state
+                .store
+                .set_channel_notifications("c1", replies)
+                .unwrap();
+            state.reload_sidebar(cx);
+            before
+        });
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.read_with(cx, |state, _| !state.channel_notification_saves.is_empty()) {
+            assert!(std::time::Instant::now() < end, "never answered");
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.read_with(cx, |state, _| {
+            assert_eq!(state.channel_notifications("c1"), Some(before));
+            assert!(state.notice.is_some());
+        });
     }
 
     #[gpui_kit::test]
