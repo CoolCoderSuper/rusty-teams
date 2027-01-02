@@ -8513,6 +8513,125 @@ mod tests {
         );
     }
 
+    /// Teams Free with one message. Keeps the scripts it was asked to run.
+    struct PersonalPage {
+        asked: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl session::Transport for PersonalPage {
+        fn check(&self) -> session::BoxFuture<'_, session::Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn open(
+            &self,
+            _: session::App,
+            events: bool,
+        ) -> session::BoxFuture<'_, session::Result<Option<session::OpenedTab>>> {
+            let mut tab = session::TabChannel::new(events);
+            let asked = self.asked.clone();
+            Box::pin(async move {
+                tokio::spawn(async move {
+                    while let Some(call) = tab.commands.recv().await {
+                        let script = call.params["expression"].as_str().unwrap_or_default();
+                        let message = serde_json::json!({
+                            "id": OWN_MESSAGE,
+                            "messagetype": "RichText/Html",
+                            "composetime": "2027-01-02T10:00:00Z",
+                            "content": "<p>as Teams has it</p>",
+                            "properties": {
+                                "files": r#"[{"itemid":"old"}]"#,
+                                "edittime": chrono::Utc::now().timestamp_millis().to_string(),
+                            },
+                        });
+                        let body = if script.contains("/createLink") {
+                            serde_json::json!({
+                                "link": {"webUrl": "https://example.com/share"}, "shareId": "s1",
+                            })
+                        } else if script.contains(&format!("/messages/{OWN_MESSAGE}")) {
+                            message
+                        } else {
+                            serde_json::json!({"messages": []})
+                        };
+                        asked.lock().unwrap().push(script.to_owned());
+                        let value = serde_json::json!({"status": 200, "body": body});
+                        call.respond(Ok(serde_json::json!({"result": {"value": value}})));
+                    }
+                });
+                Ok(Some((tab.control, tab.events)))
+            })
+        }
+
+        fn wake(&self, _: session::App) -> session::BoxFuture<'_, session::Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn diagnose(
+            &self,
+            _: &'static [session::App],
+        ) -> session::BoxFuture<'_, session::Result<session::Diagnosis>> {
+            Box::pin(async { Ok(session::Diagnosis::default()) })
+        }
+    }
+
+    #[gpui_kit::test]
+    fn an_edit_of_a_personal_account_adds_a_file(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (handle, view, store) = view_of(cx, Selection::Chat(EDIT_CHAT.into()));
+        save_own_message(&store, EDIT_CHAT, None);
+        let asked = Arc::<std::sync::Mutex<Vec<String>>>::default();
+        let page = PersonalPage {
+            asked: asked.clone(),
+        };
+        let session = crate::runtime::spawn(async {
+            let config = session::SessionConfig::for_personal();
+            session::Session::with_transport(Arc::new(page), config).await
+        });
+        let session = session.blocking_recv().unwrap().unwrap();
+        let reference = teams_core::FileReference {
+            attachment_id: "new".into(),
+            content_url: "https://example.com/personal/me/Documents/plan.pdf".into(),
+            name: "plan.pdf".into(),
+        };
+        step(cx, handle, &view, |view, window, cx| {
+            view.app.update(cx, |state, _| {
+                state.mode.demo = false;
+                state.personal_session = Some(session);
+            });
+            view.begin_edit(OWN_MESSAGE, window, cx);
+            let composer = view.composer.read(cx);
+            let mut files = composer.files_of_edit(&[reference], cx);
+            assert_eq!(files.len(), 1, "the box takes files");
+            files[0].uploaded = Some(teams_core::UploadedFile {
+                drive_id: "drive".into(),
+                item_id: "ITEM".into(),
+                name: "plan.pdf".into(),
+                web_url: String::new(),
+                web_dav_url: None,
+                etag: String::new(),
+                home_drive: false,
+            });
+            let mut edit = crate::outgoing::Outgoing::from_markdown("changed");
+            edit.files = files;
+            edit.edit = Some(crate::outgoing::EditPreview {
+                message_id: OWN_MESSAGE.into(),
+                excerpt: String::new(),
+                scheduled: None,
+                post: false,
+                kept: Default::default(),
+            });
+            view.send_edit(edit, None, window, cx);
+        });
+        wait_for(cx, "the answer", |cx| view.read(cx).saving_edits.is_empty());
+        let asked = asked.lock().unwrap();
+        let write = asked.iter().find(|script| script.contains("edittime"));
+        let write = write.expect("the edit is written");
+        for part in ["old", "ITEM", "https://example.com/share"] {
+            assert!(write.contains(part), "{part}");
+        }
+        assert!(stored_text(&store, EDIT_CHAT, OWN_MESSAGE).contains("as Teams has it"));
+    }
+
     #[gpui_kit::test]
     fn personal_account_downloads_ams_file_instead_of_failing_not_connected(
         cx: &mut TestAppContext,

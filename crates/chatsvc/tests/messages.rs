@@ -113,18 +113,22 @@ async fn messages_edit_put_includes_the_quoted_messages_alongside_mentions_and_s
 }
 
 #[tokio::test]
-async fn personal_messages_edit_put_keeps_the_quote_property() {
+async fn an_edit_of_a_personal_message_writes_its_quote_and_files() {
     let mock = Mock::new(&[200, 200]);
     let quoted = r#"[{"messageId":"42","sender":"8:live:ada","time":42}]"#;
     let html =
         r#"<blockquote itemtype="http://schema.skype.com/Reply" itemid="42"></blockquote>answer"#;
-    chatsvc::personal::edit_html_with_quotes(
+    chatsvc::personal::edit_html_with(
         &Messages::for_personal(&mock),
         "19:a",
         "m1",
         html,
-        Some(quoted),
-        Some("[]"),
+        &EditChanges {
+            qtd_msgs: Some(quoted),
+            mentions: Some("[]"),
+            new_files: &[serde_json::json!({"itemid": "f1"})],
+            ..EditChanges::default()
+        },
     )
     .await
     .unwrap();
@@ -139,6 +143,7 @@ async fn personal_messages_edit_put_keeps_the_quote_property() {
     assert_eq!(body["content"], html);
     assert_eq!(body["properties"]["qtdMsgs"], quoted);
     assert_eq!(body["properties"]["mentions"], "[]");
+    assert_eq!(body["properties"]["files"], r#"[{"itemid":"f1"}]"#);
 }
 
 #[tokio::test]

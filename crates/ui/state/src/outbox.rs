@@ -916,6 +916,43 @@ pub async fn deliver_personal(
     })
 }
 
+/// What an edit of a personal account writes, with its new pictures and files uploaded and shared.
+pub struct PersonalEdit {
+    pub html: String,
+    pub mentions: String,
+    pub new_files: Vec<Value>,
+}
+
+pub async fn personal_edit(
+    session: &session::Session,
+    conversation_id: &str,
+    outgoing: &Outgoing,
+) -> teams_core::Result<PersonalEdit> {
+    let (html, mentions) = personal_body_html(outgoing, &mut Vec::new(), |image| {
+        upload_personal_image(session, conversation_id, image)
+    })
+    .await?;
+    let files =
+        share_personal_files(outgoing, |item_id| share_personal_file(session, item_id)).await?;
+    Ok(PersonalEdit {
+        html,
+        mentions,
+        new_files: files.as_array().cloned().unwrap_or_default(),
+    })
+}
+
+/// A message as Teams has it now, if it can be read.
+pub async fn personal_message(
+    messages: &chatsvc::personal::PersonalMessages,
+    conversation_id: &str,
+    message_id: &str,
+) -> Option<MessageRecord> {
+    let chat = chatsvc::ConversationRef::chat(conversation_id);
+    let native = messages.message(&chat, message_id).await.ok()?;
+    let graph = teams_core::native::graph_message(conversation_id, &native)?;
+    teams_core::message_record(conversation_id, &graph)
+}
+
 /// Pull the open personal conversation after send. Call after `finish_send` so the
 /// Sending spinner is already cleared.
 pub async fn refresh_personal_conversation(

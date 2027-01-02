@@ -187,6 +187,12 @@ impl<T: MessageTransport> Messages<T> {
         self.put_again(&url, &edited.body).await
     }
 
+    /// The message as Teams has it now.
+    pub async fn message(&self, conversation: &ConversationRef, message_id: &str) -> Result<Value> {
+        self.current(&self.message_url(conversation, message_id))
+            .await
+    }
+
     /// The message as an edit that changes nothing.
     pub async fn unchanged(
         &self,

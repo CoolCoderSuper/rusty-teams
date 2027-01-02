@@ -207,19 +207,22 @@ impl Composer {
             .as_deref()
             .is_some_and(|chat_id| self.app.read(cx).chat_has_external_member(chat_id))
     }
-    /// A scheduled message and a message of a personal account keep the attachments they have.
+    /// A scheduled message keeps the attachments it has.
     pub(super) fn can_add_attachments(&self, cx: &App) -> bool {
-        self.editing.as_ref().is_none_or(|edit| {
-            let state = self.app.read(cx);
-            edit.scheduled.is_none() && (state.mode.demo || state.engine.is_some())
-        })
+        self.editing
+            .as_ref()
+            .is_none_or(|edit| edit.scheduled.is_none() && self.can_upload(cx))
+    }
+
+    fn can_upload(&self, cx: &App) -> bool {
+        let state = self.app.read(cx);
+        state.mode.demo || state.engine.is_some() || state.personal_session.is_some()
     }
 
     /// The files of a sent message as chips for its edit. Where the box takes no files they stay
     /// with the message and are not shown.
     pub fn files_of_edit(&self, files: &[FileReference], cx: &App) -> Vec<OutgoingFile> {
-        let state = self.app.read(cx);
-        if self.files_refused(cx) || !(state.mode.demo || state.engine.is_some()) {
+        if self.files_refused(cx) || !self.can_upload(cx) {
             return Vec::new();
         }
         let chips = files.iter().map(|file| OutgoingFile {

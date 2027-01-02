@@ -8328,7 +8328,7 @@ two https://c.d"
             })
         };
         composer.update_in(&mut visual, |composer, window, cx| {
-            // A personal account can add nothing, and still keeps what is there.
+            // Without an account nothing can be added, and what is there stays.
             composer.app.update(cx, |app, _| app.mode.demo = false);
             assert!(composer.app.read(cx).engine.is_none());
             let mut sent = composer.compose(cx);

@@ -9,7 +9,7 @@ use crate::local_previews::draft_preview;
 use crate::notice::short_error;
 use crate::outbox::{
     Delivered, client_message_id, deliver, deliver_again, deliver_personal, new_outbox_id,
-    outbox_record, outgoing_of, refresh_personal_conversation,
+    outbox_record, outgoing_of, personal_edit, personal_message, refresh_personal_conversation,
 };
 use crate::outgoing::OutgoingImage;
 use crate::pending_rows::pending_row;
@@ -1619,6 +1619,7 @@ impl ConversationView {
         let uploads: Vec<_> = (outgoing.files.iter())
             .filter_map(|file| file.uploaded.clone())
             .collect();
+        let edit_store = store.clone();
         let receiver = runtime::spawn(async move {
             let _turn = turn.lock().await;
             if let Some(engine) = engine {
@@ -1659,21 +1660,36 @@ impl ConversationView {
             } else {
                 let session = personal_session.expect("personal session");
                 let messages = chatsvc::personal::messages(&session);
-                let (text_html, mention_entries) =
-                    teams_core::personal_mentions(&text_html, &mentions)
-                        .map_err(|error| short_error(&error))?;
-                let (personal_html, qtd_msgs) = personal_edit_html(&preserved, &text_html);
-                chatsvc::personal::edit_html_with_quotes(
+                let written = personal_edit(&session, &conversation_id, &outgoing)
+                    .await
+                    .map_err(|error| short_error(&error))?;
+                let (html, qtd_msgs) = personal_edit_html(&preserved, &written.html);
+                let changes = chatsvc::EditChanges {
+                    qtd_msgs: qtd_msgs.as_deref(),
+                    mentions: Some(&written.mentions),
+                    importance: added.importance.map(|importance| match importance {
+                        "normal" => "",
+                        marked => marked,
+                    }),
+                    new_files: &written.new_files,
+                    removed_files: &added.removed_files,
+                    ..Default::default()
+                };
+                let message_id = &edit.message_id;
+                chatsvc::personal::edit_html_with(
                     &messages,
                     &conversation_id,
-                    &edit.message_id,
-                    &personal_html,
-                    qtd_msgs.as_deref(),
-                    Some(&mention_entries),
+                    message_id,
+                    &html,
+                    &changes,
                 )
                 .await
-                .map(|_| None)
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string())?;
+                let refreshed = personal_message(&messages, &conversation_id, message_id).await;
+                if let Some(record) = &refreshed {
+                    store_edited(&edit_store, record);
+                }
+                Ok(refreshed)
             }
         });
         let window_handle = window.window_handle();
