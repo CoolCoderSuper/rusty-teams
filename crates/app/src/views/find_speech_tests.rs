@@ -7,7 +7,10 @@ use gpui_kit::{AccessibleAction, Entity, TestAppContext, VisualTestContext};
 use serde_json::Value;
 
 use super::button_speech_tests::mute_controls;
-use super::chat_list_speech_tests::{node, nodes, offers, press, spoken_texts, tree};
+use super::calls_page_key_tests::{focused_name, press_key, tab_to_name};
+use super::chat_list_speech_tests::{
+    node, nodes, offers, press, row_with_the_keyboard, spoken_texts, tree,
+};
 use super::message_speech_tests::opened;
 use crate::app_state::{AppEvent, AppState, Selection};
 use crate::demo::RELEASE_CHAT;
@@ -211,6 +214,38 @@ fn own_dates_can_be_chosen(cx: &mut TestAppContext) {
     let shown = app_base::format::date_label(today);
     let chip = node(&mut visual, "Button", "Date, ");
     assert!(chip["label"].as_str().unwrap().contains(&shown), "{chip}");
+}
+
+#[gpui_kit::test]
+fn a_date_is_chosen_with_the_keyboard(cx: &mut TestAppContext) {
+    let _english = locale_test_lock();
+    let (mut visual, _) = find_pane(cx);
+    click(&mut visual, "Date");
+    let from = node(&mut visual, "Button", "From ")["label"].clone();
+    tab_to_name(&mut visual, from.as_str().unwrap());
+    press_key(&mut visual, "enter");
+    settle(&mut visual);
+    let today = chrono::Local::now().date_naive();
+    let name = |day| app_base::format::weekday_long_date_label(day);
+    let day = |visual: &mut VisualTestContext| row_with_the_keyboard(visual).1;
+    assert_eq!(day(&mut visual), format!("{}, Today", name(today)));
+    key(&mut visual, "right");
+    assert_eq!(
+        day(&mut visual),
+        format!("{}, Today", name(today)),
+        "the last one"
+    );
+    // The page keys scroll the chat everywhere else.
+    key(&mut visual, "pageup");
+    let month_before = today - chrono::Months::new(1);
+    assert_eq!(day(&mut visual), name(month_before));
+    press_key(&mut visual, "enter");
+    settle(&mut visual);
+    let shown = app_base::format::date_label(month_before);
+    assert!(
+        focused_name(&mut visual).contains(&shown),
+        "the field again"
+    );
 }
 
 #[gpui_kit::test]

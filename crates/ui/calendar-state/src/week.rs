@@ -479,7 +479,11 @@ impl CalendarState {
 
     pub fn move_calendar_mini_month(&mut self, steps: i32, cx: &mut Context<Self>) {
         let month = self.calendar_mini_month_shown();
-        self.calendar_mini_month = Some(shift_months(month, steps));
+        self.show_calendar_mini_month(shift_months(month, steps), cx);
+    }
+
+    pub fn show_calendar_mini_month(&mut self, month: NaiveDate, cx: &mut Context<Self>) {
+        self.calendar_mini_month = Some(month);
         self.calendar_changed(cx);
     }
 

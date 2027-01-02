@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use crate::office_files::OfficeFile;
 use app_ui_kit::copied::CopyButton;
+use app_ui_kit::mini_month::MONTH_KEY_CONTEXT;
 use app_ui_kit::spoken::{read_news, read_text};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
@@ -1767,14 +1768,18 @@ impl ConversationView {
         }
     }
 
-    /// Home, End and the page keys move the cursor of the list with the keyboard, or scroll.
+    /// Home, End and the page keys move the cursor of the list with the keyboard, or scroll. The
+    /// month of the date filter gets them itself.
     pub(super) fn on_scroll_key(
         &mut self,
         scroll: MessageScroll,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.shared_active() && self.shared_cursor.list.has_focus(window) {
+        let context = window.context_stack();
+        if context.iter().any(|one| one.contains(MONTH_KEY_CONTEXT)) {
+            cx.propagate();
+        } else if self.shared_active() && self.shared_cursor.list.has_focus(window) {
             self.move_shared_cursor(scroll, cx);
         } else if !self.move_recap_cursor(scroll, window, cx)
             && !self.move_message_cursor(scroll, window, cx)

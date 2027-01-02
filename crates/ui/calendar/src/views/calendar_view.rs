@@ -38,6 +38,7 @@ use super::new_meeting_dialog::{
     open_meeting_copy, open_new_all_day_meeting, open_new_meeting, open_new_meeting_at,
     show_as_label,
 };
+use super::picker_rows::PickerKeys;
 use super::rsvp_menu::rsvp_menu;
 use super::scroll_edge::scroll_offset;
 use super::shortcuts::{
@@ -322,6 +323,7 @@ pub struct CalendarView {
     day_columns: Rc<RefCell<Vec<(NaiveDate, Bounds<Pixels>)>>>,
     /// Focus for the hour grid, so Escape can drop the picked block.
     grid_focus: FocusHandle,
+    pub(super) picker_keys: PickerKeys,
     /// True when Calendar is hidden or covered by an app overlay.
     covered: bool,
     _observation: Subscription,
@@ -379,6 +381,7 @@ impl CalendarView {
             dragged: false,
             day_columns: Rc::default(),
             grid_focus: cx.focus_handle(),
+            picker_keys: PickerKeys::new(cx),
             covered: false,
             _observation: observation,
             _calendar_observation: calendar_observation,
@@ -3260,6 +3263,10 @@ impl Render for CalendarView {
                 }
             });
         }
+        let picker = show_picker.then(|| {
+            let (app, calendar) = (&self.state, &self.calendar);
+            calendar_picker::render(app, calendar, &mut self.picker_keys, window, cx)
+        });
         h_flex()
             .debug_selector(|| "shell/islands/calendar".into())
             .key_context("Calendar")
@@ -3350,9 +3357,7 @@ impl Render for CalendarView {
             .rounded(px(10.))
             .bg(theme::surface())
             .overflow_hidden()
-            .when(show_picker, |row| {
-                row.child(calendar_picker::render(&self.state, &self.calendar, cx))
-            })
+            .children(picker)
             .child(
                 v_flex()
                     .flex_1()

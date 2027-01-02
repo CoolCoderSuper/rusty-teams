@@ -18,7 +18,7 @@ use gpui_kit::component::{Disableable as _, ElementExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::mini_month::{mini_month_grid, month_header};
+use crate::mini_month::{MiniMonth, PickDate, month_header};
 use crate::search_filters::DateRange;
 use crate::spoken::joined;
 use crate::theme;
@@ -318,28 +318,27 @@ impl DateForm {
             form.calendar = Some((field, *month));
             cx.notify();
         });
+        let on_month: PickDate = Rc::new(move |month, window, cx| on_move(&month, window, cx));
         let on_pick = cx.listener(move |form, day: &NaiveDate, _, cx| form.pick(field, *day, cx));
         v_flex()
             .debug_selector(|| CALENDAR_TAG.into())
             .p(px(PADDING))
             .gap(px(4.))
-            .child(month_header(
+            .child(month_header(month, self.allowed(field), on_month.clone()))
+            .child(MiniMonth {
+                id: DAY_GRID,
                 month,
-                self.allowed(field),
-                Rc::new(move |month, window, cx| on_move(&month, window, cx)),
-            ))
-            .child(mini_month_grid(
-                DAY_GRID,
-                month,
-                day.as_slice(),
+                shown: day.into_iter().collect(),
                 // As in Teams, whatever the region.
-                Weekday::Sun,
-                today(),
-                CELL_SIZE,
-                false,
-                self.allowed(field),
-                Rc::new(move |day, window, cx| on_pick(&day, window, cx)),
-            ))
+                first_day: Weekday::Sun,
+                today: today(),
+                cell_size: CELL_SIZE,
+                show_week_numbers: false,
+                allowed: self.allowed(field),
+                on_pick: Rc::new(move |day, window, cx| on_pick(&day, window, cx)),
+                on_month,
+                takes_keyboard: true,
+            })
     }
 
     fn buttons(&self, cx: &mut Context<Self>) -> Div {

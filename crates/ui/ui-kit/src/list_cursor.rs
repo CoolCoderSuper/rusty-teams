@@ -102,6 +102,25 @@ fn row_ring(tag: &'static str) -> Div {
         .border_color(theme::accent())
 }
 
+/// For a round control, `room` outside its edge. It moves nothing.
+pub fn round_ring(tag: &'static str, room: f32) -> Div {
+    let ring = canvas(
+        |_, _, _| {},
+        move |control, _, window, _| {
+            let place = control.dilate(px(room));
+            let ring = outline(place, theme::text(), BorderStyle::Solid)
+                .border_widths(px(RING_WIDTH))
+                .corner_radii(place.size.width / 2.);
+            window.paint_quad(ring);
+        },
+    );
+    div()
+        .debug_selector(move || tag.into())
+        .absolute()
+        .inset_0()
+        .child(ring.size_full())
+}
+
 /// The next frame has the row in view, and opens its menu if that is wanted.
 fn revealed(ring: Div, scroll: ScrollHandle) -> AnyElement {
     ring.on_prepaint(move |row, window, cx| {
@@ -234,6 +253,11 @@ impl ListCursor {
         self.row.is_some()
     }
 
+    /// Whether the list or a control of one of its rows has the keyboard.
+    pub fn contains_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.ring.reveal(true);
         window.focus(&self.focus, cx);
@@ -307,6 +331,7 @@ impl ListCursor {
             tag: self.ring.tag,
             menu_wanted: self.ring.menu_wanted.clone(),
             reveal_in: None,
+            ring_inset: RING_INSET,
         }
     }
 
@@ -445,6 +470,7 @@ pub struct ListMarks {
     tag: &'static str,
     menu_wanted: Rc<Cell<bool>>,
     reveal_in: Option<ScrollHandle>,
+    ring_inset: f32,
 }
 
 impl ListMarks {
@@ -452,6 +478,14 @@ impl ListMarks {
     pub fn reveal_in(mut self, scroll: &ScrollHandle) -> Self {
         self.reveal_in = Some(scroll.clone());
         self
+    }
+
+    /// For rows that start at the edge of their list: the ring lies outside them.
+    pub fn ring_outset(self, outset: f32) -> Self {
+        ListMarks {
+            ring_inset: -outset,
+            ..self
+        }
     }
 
     pub fn has_focus(&self, window: &Window) -> bool {
@@ -470,7 +504,9 @@ impl ListMarks {
 
     /// The ring alone, for a row that draws it in itself.
     pub fn ring(&self, row: &str) -> Option<Div> {
-        (self.is_on(row)).then(|| row_ring(self.tag).top_0().bottom_0())
+        let inset = px(self.ring_inset);
+        let ring = || row_ring(self.tag).left(inset).right(inset);
+        (self.is_on(row)).then(|| ring().top_0().bottom_0())
     }
 
     /// For a row that opens its menu itself.

@@ -13,6 +13,7 @@ pub mod meeting_options_dialog;
 pub mod meeting_proposal_card;
 pub mod people_group_dialogs;
 pub mod person_color_dialog;
+pub mod picker_rows;
 pub mod propose_time_dialog;
 pub mod rsvp_menu;
 mod spoken_event;

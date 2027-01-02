@@ -67,6 +67,7 @@ Upstream: crates.io `gpui-base 0.7.1` (git `87d10ae5`, `crates/base`). Wired in 
 | `src/slider.rs` | each thumb is the slider for a screen reader, with a name (`accessibility_label`), and answers `SetValue` besides the two steps; the arrow keys, Home, End, Page Up and Page Down move it (`tab_stop`, on by default); a slider that is off says so and no longer moves at a request; `SliderState::step_by` and `keyboard_is_on_thumb` | the keyboard did not reach a slider, a range told only its end, without a name, and Windows and Linux ask for a value instead of a step (#1909) |
 | `src/popover.rs` | `PopoverState::previous_focus()` | the menu in a popover has to know who gets the focus back (#1909) |
 | `src/popover.rs` | `accessibility_label`, and `holds_menu` leaves out the role `Dialog` | a screen reader said only "dialog" when a popover opened, also around a menu (#1909) |
+| `src/popover.rs` | a held Enter or Space does not open or close a popover | the Enter that picked a day closed the calendar, gave the keyboard to its button and opened it again (#1909) |
 
 ## Limits
 

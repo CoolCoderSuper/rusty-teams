@@ -62,7 +62,8 @@ pub enum PopupMenuItem {
         /// `None` for a row that is no choice.
         checked: Option<bool>,
         action: Option<Box<dyn Action>>,
-        render: Box<dyn Fn(&mut Window, &mut App) -> AnyElement + 'static>,
+        /// Gets whether the row is highlighted.
+        render: Box<dyn Fn(bool, &mut Window, &mut App) -> AnyElement + 'static>,
         handler: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
         /// Keep the menu open after a click, for toggles such as a switch row.
         keep_open: bool,
@@ -112,12 +113,25 @@ impl PopupMenuItem {
         F: Fn(&mut Window, &mut App) -> E + 'static,
         E: IntoElement,
     {
+        PopupMenuItem::element_when_highlighted(move |_, window, cx| builder(window, cx))
+    }
+
+    /// Like [`element`](Self::element), for content that depends on whether the arrow keys or the
+    /// pointer are on the row.
+    #[inline]
+    pub fn element_when_highlighted<F, E>(builder: F) -> Self
+    where
+        F: Fn(bool, &mut Window, &mut App) -> E + 'static,
+        E: IntoElement,
+    {
         PopupMenuItem::ElementItem {
             icon: None,
             disabled: false,
             checked: None,
             action: None,
-            render: Box::new(move |window, cx| builder(window, cx).into_any_element()),
+            render: Box::new(move |highlighted, window, cx| {
+                builder(highlighted, window, cx).into_any_element()
+            }),
             handler: None,
             keep_open: false,
             aria_label: None,
@@ -1632,7 +1646,7 @@ impl PopupMenu {
                                 div().flex_1().min_w_0().px(label_inset).child(
                                     div()
                                         .debug_selector(|| label_selector(ix))
-                                        .child((render)(window, cx)),
+                                        .child((render)(selected, window, cx)),
                                 ),
                             )
                             .children(right_check_icon.map(|icon| icon.ml_3())),

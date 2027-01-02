@@ -354,6 +354,9 @@ impl RenderOnce for Popover {
                         cx.propagate();
                         return;
                     }
+                    if window.key_is_held() {
+                        return;
+                    }
                     state.update(cx, |state, cx| state.toggle_open(window, cx));
                     cx.notify(parent_view_id);
                 }

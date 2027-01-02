@@ -110,8 +110,10 @@ fn enter_opens_the_entry(cx: &mut TestAppContext) {
         visual.simulate_keystrokes(keys);
         press_key(&mut visual, "enter");
         let name = name_of(&mut visual, entry);
-        // Some pages take the keyboard.
-        tab_to_name(&mut visual, &name);
+        // Some pages take the keyboard, and "Calendar" is also the list on that page.
+        tab_to_name(&mut visual, "More apps");
+        press_key(&mut visual, "shift-tab");
+        assert_eq!(focused_name(&mut visual), name);
         assert_eq!(node(&mut visual, "Tab", &name)["selected"], true);
     }
 }

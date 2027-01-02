@@ -1,7 +1,7 @@
+use std::ops::Bound;
 use std::rc::Rc;
 
 use chrono::{Local, NaiveDate, Weekday};
-use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::v_flex;
@@ -10,7 +10,7 @@ use gpui_kit::*;
 use crate::CalendarState;
 use crate::call::week_grid::first_of_month;
 use crate::i18n::tr;
-use app_ui_kit::mini_month::{mini_month_grid, month_header};
+use app_ui_kit::mini_month::{MiniMonth, PickDate, month_header};
 
 pub const DATE_PICKER_TAG: &str = "shell/islands/calendar/date-picker";
 const CELL_SIZE: f32 = 32.;
@@ -72,7 +72,7 @@ impl Render for DatePicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let today = Local::now().date_naive();
         let picker = cx.entity().downgrade();
-        let on_move = Rc::new({
+        let on_move: PickDate = Rc::new({
             let picker = picker.clone();
             move |month, _: &mut Window, cx: &mut App| {
                 picker
@@ -80,21 +80,23 @@ impl Render for DatePicker {
                     .ok();
             }
         });
-        let grid = mini_month_grid(
-            "date-picker",
-            self.month,
-            &self.page.shown,
-            self.page.first_day,
+        let grid = MiniMonth {
+            id: "date-picker",
+            month: self.month,
+            shown: self.page.shown.clone(),
+            first_day: self.page.first_day,
             today,
-            CELL_SIZE,
-            self.page.show_week_numbers,
-            ..,
-            Rc::new(move |date, window, cx| {
+            cell_size: CELL_SIZE,
+            show_week_numbers: self.page.show_week_numbers,
+            allowed: (Bound::Unbounded, Bound::Unbounded),
+            on_pick: Rc::new(move |date, window, cx| {
                 picker
                     .update(cx, |picker, cx| picker.pick(date, window, cx))
                     .ok();
             }),
-        );
+            on_month: on_move.clone(),
+            takes_keyboard: true,
+        };
         v_flex()
             .debug_selector(|| DATE_PICKER_TAG.into())
             .p(px(PICKER_PADDING))

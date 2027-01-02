@@ -63,7 +63,7 @@ fn key_down(visual: &mut VisualTestContext, is_held: bool) {
     visual.run_until_parked();
 }
 
-fn hold_enter(visual: &mut VisualTestContext) {
+pub(super) fn hold_enter(visual: &mut VisualTestContext) {
     key_down(visual, false);
     for _ in 0..REPEATS {
         key_down(visual, true);

@@ -1,10 +1,11 @@
 //! Calendar list pane left of the grid, laid out like Teams: heading, mini month,
 //! Add calendar, and one collapsible group per account with show/hide boxes.
 
-use app_ui_kit::spoken::{
-    SpokenControl as _, joined, open_words, read_heading, read_news, read_text,
-};
+use app_ui_kit::list_cursor::round_ring;
+use app_ui_kit::spoken::{SpokenControl as _, announcement, read_heading, read_news, read_text};
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::ops::Bound;
 use std::rc::Rc;
 
 use chatsvc::outlook_people_calendars::{PeopleGroup, PeopleList, PersonCalendar};
@@ -17,11 +18,19 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use store::{CalDavAccount, CalendarAccounts, GoogleAccount, IcsSubscription, OutlookCalendarInfo};
+use store::{
+    CalDavAccount, CalDavCalendarInfo, CalendarAccounts, GoogleAccount, IcsSubscription,
+    OutlookCalendarInfo,
+};
 
 use super::add_person_calendar::open_add_from_directory;
+use super::calendar_view::CalendarView;
 use super::people_group_dialogs::{confirm_delete_group, open_group_name};
 use super::person_color_dialog::open_custom_color;
+use super::picker_rows::{
+    CalendarFace, GroupFold, KeptRows, PickerGroup, PickerKeys, PickerPart, PickerRow, RowFace,
+    RowMenu, picker_list,
+};
 use crate::CalendarState;
 use crate::app_state::AppState;
 use crate::call::calendar_list::{GroupCheck, group_check, listed_calendars, offers_show_all};
@@ -32,7 +41,7 @@ use crate::people_calendars::{PERSON_COLORS, PeopleCalendars};
 use crate::settings_section::SettingsSection;
 use crate::theme;
 use crate::views::widgets::icon;
-use app_ui_kit::mini_month::mini_month_grid;
+use app_ui_kit::mini_month::MiniMonth;
 
 pub const PICKER_WIDTH: f32 = 236.;
 pub const CALENDAR_PANE_TAG: &str = "shell/islands/calendar/picker";
@@ -49,24 +58,53 @@ const PEOPLE_GROUP: &str = "people";
 const OTHER_PEOPLE_GROUP: &str = "other-people";
 const SWATCH: f32 = 22.;
 const SWATCH_GAP: f32 = 6.;
+/// From one colour to the next.
+pub const SWATCH_STEP: f32 = SWATCH + SWATCH_GAP;
+pub const SWATCH_RING_TAG: &str = "shell/islands/calendar/picker/color-ring";
+/// The picked colour has a ring at its edge.
+const SWATCH_RING_ROOM: f32 = 3.;
 const SWATCH_COLUMNS: usize = 5;
 const ROW_HEIGHT: f32 = 28.;
 const MINI_CELL: f32 = 30.;
-const CHECK_SIZE: f32 = 14.;
 
-pub fn render(
+pub(super) fn render(
     app: &Entity<AppState>,
     calendar_state: &Entity<CalendarState>,
-    cx: &App,
+    keys: &mut PickerKeys,
+    window: &mut Window,
+    cx: &mut Context<CalendarView>,
 ) -> Stateful<Div> {
     let state = calendar_state.read(cx);
     let accounts = state.calendar_accounts();
-    let prefs = &state.calendar_prefs;
     let is_work = app.read(cx).mode.capabilities().changes_calendar();
     let people_offered = is_work && !state.people_calendars.list.on_premises;
-    let mut column = v_flex()
+    let kept = keys.rows_to_keep(window, cx).clone();
+    let parts = picker_parts(
+        calendar_state,
+        state,
+        &accounts,
+        is_work,
+        people_offered,
+        &kept,
+    );
+    let month = mini_month(calendar_state, state);
+    let list = picker_list(parts, keys, window, cx);
+    let content = v_flex()
+        .gap(px(4.))
+        .child(
+            read_heading("calendar-title", tr("calendar.view.title"))
+                .text_size(theme::text_heading())
+                .font_weight(FontWeight::BOLD)
+                .text_color(theme::text())
+                .pb(px(8.)),
+        )
+        .child(month)
+        .child(add_calendar_row(app, calendar_state, people_offered))
+        .child(list);
+    div()
         .id("calendar-picker")
         .overflow_y_scroll()
+        .track_scroll(&keys.scroll.handle)
         .debug_selector(|| CALENDAR_PANE_TAG.into())
         .w(px(PICKER_WIDTH))
         .flex_none()
@@ -76,71 +114,67 @@ pub fn render(
         .bg(theme::surface())
         .px(px(12.))
         .py(px(12.))
-        .gap(px(4.))
-        .child(
-            read_heading("calendar-title", tr("calendar.view.title"))
-                .text_size(theme::text_heading())
-                .font_weight(FontWeight::BOLD)
-                .text_color(theme::text())
-                .pb(px(8.)),
+        .child(keys.scroll.content(content))
+}
+
+fn picker_parts(
+    calendar_state: &Entity<CalendarState>,
+    state: &CalendarState,
+    accounts: &CalendarAccounts,
+    is_work: bool,
+    people_offered: bool,
+    kept: &KeptRows,
+) -> Vec<PickerPart> {
+    let prefs = &state.calendar_prefs;
+    let is_expanded = |group: &str| {
+        let mut expanded = state.calendar_expanded_groups.iter();
+        expanded.any(|shown| shown == group)
+    };
+    let own = outlook_group(
+        calendar_state,
+        if is_work { "Outlook" } else { "Teams" },
+        accounts,
+        prefs.group_collapsed(OUTLOOK_GROUP),
+        people_offered,
+    );
+    let outlook = outlook_groups(
+        calendar_state,
+        accounts,
+        prefs.group_collapsed(OUTLOOK_GROUPS),
+        is_expanded(OUTLOOK_GROUPS),
+        kept,
+    );
+    let people = people_groups(calendar_state, accounts, &state.people_calendars, prefs);
+    let not_listed = (state.people_calendars.list_failed)
+        .then(|| PickerPart::Notice(people_not_listed(calendar_state).into_any_element()));
+    let google = accounts.google_accounts.iter().map(|account| {
+        google_group(
+            calendar_state,
+            accounts,
+            account,
+            prefs.group_collapsed(&account.id),
+            is_expanded(&account.id),
+            kept,
         )
-        .child(mini_month(calendar_state, state))
-        .child(add_calendar_row(app, calendar_state, people_offered))
-        .child(outlook_group(
-            calendar_state,
-            if is_work { "Outlook" } else { "Teams" },
-            &accounts,
-            prefs.group_collapsed(OUTLOOK_GROUP),
-            people_offered,
-        ))
-        .children(outlook_groups(
-            calendar_state,
-            &accounts,
-            prefs.group_collapsed(OUTLOOK_GROUPS),
-            state
-                .calendar_expanded_groups
-                .iter()
-                .any(|group| group == OUTLOOK_GROUPS),
-        ))
-        .children(people_groups(
-            calendar_state,
-            &accounts,
-            &state.people_calendars,
-            prefs,
-        ))
-        .children(
-            state
-                .people_calendars
-                .list_failed
-                .then(|| people_not_listed(calendar_state)),
-        );
-    for account in &accounts.google_accounts {
-        column = column.child(google_group(
-            calendar_state,
-            &accounts,
-            account,
-            prefs.group_collapsed(&account.id),
-            state.calendar_expanded_groups.contains(&account.id),
-        ));
-    }
-    for account in &accounts.caldav_accounts {
-        column = column.child(caldav_group(
-            calendar_state,
-            &accounts,
-            account,
-            prefs.group_collapsed(&account.id),
-        ));
-    }
-    for subscription in &accounts.ics_subscriptions {
-        column = column.child(ics_row(calendar_state, subscription));
-    }
-    column
+    });
+    let caldav = accounts.caldav_accounts.iter().map(|account| {
+        let collapsed = prefs.group_collapsed(&account.id);
+        caldav_group(calendar_state, accounts, account, collapsed)
+    });
+    let subscriptions = accounts.ics_subscriptions.iter();
+    let listed_people = std::iter::once(own).chain(outlook).chain(people);
+    (listed_people.map(PickerPart::Group))
+        .chain(not_listed)
+        .chain(google.chain(caldav).map(PickerPart::Group))
+        .chain(subscriptions.map(|feed| PickerPart::Row(ics_row(calendar_state, feed))))
+        .collect()
 }
 
 /// Mini month with its own month arrows; a click shows the span around that day.
 fn mini_month(calendar_state: &Entity<CalendarState>, state: &CalendarState) -> Div {
     let month = state.calendar_mini_month_shown();
-    let (back, forward, pick) = (
+    let (back, forward, pick, by_key) = (
+        calendar_state.clone(),
         calendar_state.clone(),
         calendar_state.clone(),
         calendar_state.clone(),
@@ -198,19 +232,23 @@ fn mini_month(calendar_state: &Entity<CalendarState>, state: &CalendarState) -> 
         .child({
             let show_week_numbers = state.calendar_prefs.show_week_numbers;
             let cell_size = if show_week_numbers { 27. } else { MINI_CELL };
-            mini_month_grid(
-                "calendar-mini",
+            MiniMonth {
+                id: "calendar-mini",
                 month,
-                &state.calendar_marked_dates(),
-                state.calendar_layout().first_day,
-                Local::now().date_naive(),
+                shown: state.calendar_marked_dates(),
+                first_day: state.calendar_layout().first_day,
+                today: Local::now().date_naive(),
                 cell_size,
                 show_week_numbers,
-                ..,
-                Rc::new(move |date, _, cx| {
+                allowed: (Bound::Unbounded, Bound::Unbounded),
+                on_pick: Rc::new(move |date, _, cx| {
                     pick.update(cx, |state, cx| state.show_calendar_date(date, cx))
                 }),
-            )
+                on_month: Rc::new(move |month, _, cx| {
+                    by_key.update(cx, |state, cx| state.show_calendar_mini_month(month, cx))
+                }),
+                takes_keyboard: false,
+            }
         })
 }
 
@@ -267,7 +305,7 @@ fn outlook_group(
     accounts: &CalendarAccounts,
     collapsed: bool,
     people_offered: bool,
-) -> Div {
+) -> PickerGroup {
     let on = accounts.outlook_selected;
     let others: Vec<&OutlookCalendarInfo> = accounts
         .outlook_calendars
@@ -278,49 +316,68 @@ fn outlook_group(
         .chain(others.iter().map(|calendar| calendar.selected))
         .collect();
     let check = group_check(&selected);
-    let (toggle_group, toggle_row) = (calendar_state.clone(), calendar_state.clone());
-    let hover = SharedString::from(format!("calendar-group-{OUTLOOK_GROUP}-hover"));
-    let mut body = group(
-        format!("calendar-group-{OUTLOOK_GROUP}"),
-        tr("calendar.view.my_calendars"),
+    let (toggle_group, toggle_own) = (calendar_state.clone(), calendar_state.clone());
+    let own = PickerRow {
+        id: "calendar-picker-outlook".to_owned(),
+        press: Rc::new(move |cx| {
+            toggle_own.update(cx, |state, cx| state.toggle_outlook_calendar_selected(cx))
+        }),
+        face: RowFace::Calendar(CalendarFace {
+            label: own_name.to_owned(),
+            note: None,
+            badge: None,
+            on,
+            color: theme::calendar_color(0),
+            menu: None,
+        }),
+    };
+    let others = others.into_iter();
+    let others = others.map(|calendar| outlook_row(calendar_state, accounts, calendar));
+    PickerGroup {
+        id: format!("calendar-group-{OUTLOOK_GROUP}"),
+        title: tr("calendar.view.my_calendars"),
         check,
-        move |cx| {
+        toggle: Rc::new(move |cx| {
             toggle_group.update(cx, |state, cx| {
                 state.set_outlook_calendars_selected(false, check != GroupCheck::All, cx)
             })
-        },
-        GroupFold::new(calendar_state, OUTLOOK_GROUP, collapsed),
-        people_offered.then(|| {
-            row_menu_button(
-                format!("calendar-group-menu-{OUTLOOK_GROUP}"),
-                &tr("calendar.view.my_calendars"),
-                hover.clone(),
-                {
-                    let app = calendar_state.clone();
-                    // Always there, also before the first colleague or group.
-                    move |menu, _, _| menu.item(new_group_item(&app))
-                },
-            )
-            .debug_selector(|| OWN_GROUP_MENU_TAG.into())
-            .into_any_element()
         }),
-    )
-    .group(hover);
-    if collapsed {
-        return body;
+        fold: GroupFold::new(calendar_state, OUTLOOK_GROUP, collapsed),
+        menu: people_offered.then(|| {
+            let app = calendar_state.clone();
+            // Always there, also before the first colleague or group.
+            RowMenu::new(move |menu, _, _| menu.item(new_group_item(&app)))
+                .tagged(OWN_GROUP_MENU_TAG)
+        }),
+        tag: None,
+        rows: unless_collapsed(collapsed, std::iter::once(own).chain(others)),
     }
-    body = body.child(calendar_row(
-        "calendar-picker-outlook",
-        own_name.to_owned(),
-        None,
-        on,
-        theme::calendar_color(0),
-        move |cx| toggle_row.update(cx, |state, cx| state.toggle_outlook_calendar_selected(cx)),
-    ));
-    for calendar in others {
-        body = body.child(outlook_row(calendar_state, accounts, calendar));
+}
+
+/// The calendars that a group shows. One that was unticked with the keyboard stays until the
+/// keyboard leaves the list, so that neither the next key nor a click hits another calendar.
+fn shown_calendars(
+    selected: &[bool],
+    primary: &[bool],
+    expanded: bool,
+    is_kept: impl Fn(usize) -> bool,
+) -> Vec<usize> {
+    let listed = listed_calendars(selected, primary, expanded);
+    (0..selected.len())
+        .filter(|index| listed.contains(index) || is_kept(*index))
+        .collect()
+}
+
+fn outlook_row_id(calendar: &OutlookCalendarInfo) -> String {
+    let kind = if calendar.group { "group" } else { "mailbox" };
+    format!("calendar-picker-outlook-{kind}-{}", calendar.id)
+}
+
+fn unless_collapsed(collapsed: bool, rows: impl Iterator<Item = PickerRow>) -> Vec<PickerRow> {
+    match collapsed {
+        true => Vec::new(),
+        false => rows.collect(),
     }
-    body
 }
 
 /// Microsoft 365 group calendars, listed under "Groups" as in Outlook. A user is in a group
@@ -330,7 +387,8 @@ fn outlook_groups(
     accounts: &CalendarAccounts,
     collapsed: bool,
     expanded: bool,
-) -> Option<Div> {
+    kept: &KeptRows,
+) -> Option<PickerGroup> {
     let groups: Vec<&OutlookCalendarInfo> = accounts
         .outlook_calendars
         .iter()
@@ -341,29 +399,30 @@ fn outlook_groups(
     }
     let selected: Vec<bool> = groups.iter().map(|calendar| calendar.selected).collect();
     let check = group_check(&selected);
-    let (toggle_group, expand) = (calendar_state.clone(), calendar_state.clone());
-    let mut body = group(
-        format!("calendar-group-{OUTLOOK_GROUPS}"),
-        tr("calendar.view.outlook_groups"),
+    let toggle_group = calendar_state.clone();
+    let is_kept = |index: usize| kept.contains(outlook_row_id(groups[index]).as_str());
+    let rows = (shown_calendars(&selected, &[], expanded, is_kept).into_iter())
+        .map(|index| outlook_row(calendar_state, accounts, groups[index]))
+        .chain(show_all_row(
+            OUTLOOK_GROUPS,
+            groups.len(),
+            expanded,
+            calendar_state,
+        ));
+    Some(PickerGroup {
+        id: format!("calendar-group-{OUTLOOK_GROUPS}"),
+        title: tr("calendar.view.outlook_groups"),
         check,
-        move |cx| {
+        toggle: Rc::new(move |cx| {
             toggle_group.update(cx, |state, cx| {
                 state.set_outlook_calendars_selected(true, check != GroupCheck::All, cx)
             })
-        },
-        GroupFold::new(calendar_state, OUTLOOK_GROUPS, collapsed),
-        None,
-    );
-    if collapsed {
-        return Some(body);
-    }
-    for index in listed_calendars(&selected, &[], expanded) {
-        body = body.child(outlook_row(calendar_state, accounts, groups[index]));
-    }
-    if offers_show_all(groups.len()) {
-        body = body.child(show_all_row(OUTLOOK_GROUPS, expanded, expand));
-    }
-    Some(body)
+        }),
+        fold: GroupFold::new(calendar_state, OUTLOOK_GROUPS, collapsed),
+        menu: None,
+        tag: None,
+        rows: unless_collapsed(collapsed, rows),
+    })
 }
 
 /// Colleagues from the account's calendar list, all of them as in Teams, in "People's
@@ -374,7 +433,7 @@ fn people_groups(
     accounts: &CalendarAccounts,
     calendars: &PeopleCalendars,
     prefs: &CalendarPrefs,
-) -> Vec<Div> {
+) -> Vec<PickerGroup> {
     let shared: Vec<&OutlookCalendarInfo> = accounts
         .outlook_calendars
         .iter()
@@ -407,50 +466,47 @@ fn people_groups(
             };
             let collapsed = prefs.group_collapsed(&key);
             let (toggle_group, toggle_id) = (app.clone(), people.guid.clone());
-            let hover = SharedString::from(format!("calendar-people-group-{key}"));
-            let body = group(
-                format!("calendar-group-{key}"),
-                group_name(people),
+            let toggle = move |cx: &mut App| {
+                toggle_group.update(cx, |state, cx| {
+                    let on = check != GroupCheck::All;
+                    if has_shared {
+                        state.set_shared_calendars_selected(on, cx);
+                    }
+                    if !(has_shared && only_shared) {
+                        state.select_people_group(&toggle_id, on, cx);
+                    }
+                })
+            };
+            let rows = members
+                .map(|(person, color)| person_row(app, calendars, person, *color))
+                .chain((shared.iter()).map(|calendar| outlook_row(app, accounts, calendar)));
+            PickerGroup {
+                id: format!("calendar-group-{key}"),
+                title: group_name(people),
                 check,
-                move |cx| {
-                    toggle_group.update(cx, |state, cx| {
-                        let on = check != GroupCheck::All;
-                        if has_shared {
-                            state.set_shared_calendars_selected(on, cx);
-                        }
-                        if !(has_shared && only_shared) {
-                            state.select_people_group(&toggle_id, on, cx);
-                        }
-                    })
-                },
-                GroupFold::new(app, &key, collapsed),
-                (!people.guid.is_empty()).then(|| {
-                    let id = format!("calendar-group-menu-{key}");
-                    row_menu_button(id, &group_name(people), hover.clone(), {
-                        let (app, people, list) = (app.clone(), people.clone(), list.clone());
-                        move |menu, _, _| group_menu(menu, &app, &people, &list)
-                    })
-                    .into_any_element()
+                toggle: Rc::new(toggle),
+                fold: GroupFold::new(app, &key, collapsed),
+                menu: (!people.guid.is_empty()).then(|| {
+                    let (app, people, list) = (app.clone(), people.clone(), list.clone());
+                    RowMenu::new(move |menu, _, _| group_menu(menu, &app, &people, &list))
                 }),
-            )
-            .group(hover)
-            .when(!people.custom, |body| {
-                let tag = if people.outlook_other {
-                    OTHER_PEOPLE_GROUP_TAG
-                } else if people.org_team {
-                    ORG_TEAM_GROUP_TAG
-                } else {
-                    PEOPLE_GROUP_TAG
-                };
-                body.debug_selector(|| tag.into())
-            });
-            if collapsed {
-                return body;
+                tag: group_tag(people),
+                rows: unless_collapsed(collapsed, rows),
             }
-            body.children(members.map(|(person, color)| person_row(app, calendars, person, *color)))
-                .children((shared.iter()).map(|calendar| outlook_row(app, accounts, calendar)))
         })
         .collect()
+}
+
+fn group_tag(group: &PeopleGroup) -> Option<&'static str> {
+    if group.custom {
+        None
+    } else if group.outlook_other {
+        Some(OTHER_PEOPLE_GROUP_TAG)
+    } else if group.org_team {
+        Some(ORG_TEAM_GROUP_TAG)
+    } else {
+        Some(PEOPLE_GROUP_TAG)
+    }
 }
 
 /// The list of people did not load: without this, it looks like an account without people.
@@ -519,31 +575,6 @@ fn group_name(group: &PeopleGroup) -> String {
     }
 }
 
-/// The "..." of a row, shown while the pointer is over `hover`.
-fn row_menu_button(
-    id: String,
-    name: &str,
-    hover: SharedString,
-    build: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
-) -> Div {
-    div()
-        .flex_none()
-        // Not `invisible`: a screen reader could not open it then.
-        .opacity(0.)
-        .group_hover(hover, |menu| menu.opacity(1.))
-        // The row's own click would toggle the calendar.
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(
-            Button::new(SharedString::from(id))
-                .small()
-                .ghost()
-                .icon(IconName::Ellipsis)
-                .tab_stop(false)
-                .accessibility_label(joined([tr("card.more_actions"), name.to_owned()]))
-                .dropdown_menu(build),
-        )
-}
-
 fn new_group_item(app: &Entity<CalendarState>) -> PopupMenuItem {
     let app = app.clone();
     PopupMenuItem::new(tr("calendar.view.new_group"))
@@ -608,62 +639,67 @@ fn person_row(
     calendars: &PeopleCalendars,
     person: &PersonCalendar,
     color: u32,
-) -> Stateful<Div> {
+) -> PickerRow {
     let (toggle, menu_app) = (app.clone(), app.clone());
     let toggle_id = person.id.clone();
-    let row_group = SharedString::from(format!("calendar-person-{}", person.id));
     let loading = person.selected && calendars.loading(&person.id);
     let failed = person.selected && calendars.week(&person.id).is_some_and(|week| week.failed);
-    let note = match (loading, failed) {
-        (true, _) => Some(tr("calendar.view.loading")),
-        (_, true) => Some(tr("calendar.view.person_not_loaded")),
-        _ => None,
+    let (note, badge) = match (loading, failed) {
+        (true, _) => (
+            Some(tr("calendar.view.loading")),
+            Some(loading_mark(person)),
+        ),
+        (_, true) => (
+            Some(tr("calendar.view.person_not_loaded")),
+            Some(failed_mark(person)),
+        ),
+        _ => (None, None),
     };
-    calendar_row(
-        format!("calendar-picker-person-{}", person.id),
-        person.name.clone(),
-        note,
-        person.selected,
-        theme::color(color),
-        move |cx| toggle.update(cx, |state, cx| state.toggle_person_calendar(&toggle_id, cx)),
-    )
-    .group(row_group.clone())
-    .when(loading, |row| {
-        row.child(
-            div()
-                .id(SharedString::from(format!(
-                    "calendar-person-loading-{}",
-                    person.id
-                )))
-                .debug_selector(|| PERSON_LOADING_TAG.into())
-                .flex_none()
-                .child(icon(IconName::Loader, 14., theme::text_muted()))
-                .tooltip(|window, cx| Tooltip::new(tr("calendar.view.loading")).build(window, cx)),
-        )
-    })
-    .when(failed, |row| {
-        row.child(
-            div()
-                .id(SharedString::from(format!(
-                    "calendar-person-failed-{}",
-                    person.id
-                )))
-                .flex_none()
-                .child(icon(IconName::TriangleAlert, 14., theme::text_muted()))
-                .tooltip(|window, cx| {
-                    Tooltip::new(tr("calendar.view.person_not_loaded")).build(window, cx)
-                }),
-        )
-    })
-    .child(row_menu_button(
-        format!("calendar-person-menu-{}", person.id),
-        &person.name,
-        row_group,
-        {
-            let (person, color, list) = (person.clone(), color, calendars.list.clone());
-            move |menu, window, cx| person_menu(menu, &menu_app, &person, color, &list, window, cx)
-        },
-    ))
+    let menu = {
+        let (person, list) = (person.clone(), calendars.list.clone());
+        RowMenu::new(move |menu, window, cx| {
+            person_menu(menu, &menu_app, &person, color, &list, window, cx)
+        })
+    };
+    PickerRow {
+        id: format!("calendar-picker-person-{}", person.id),
+        press: Rc::new(move |cx| {
+            toggle.update(cx, |state, cx| state.toggle_person_calendar(&toggle_id, cx))
+        }),
+        face: RowFace::Calendar(CalendarFace {
+            label: person.name.clone(),
+            note,
+            badge,
+            on: person.selected,
+            color: theme::color(color),
+            menu: Some(menu),
+        }),
+    }
+}
+
+fn loading_mark(person: &PersonCalendar) -> AnyElement {
+    div()
+        .id(SharedString::from(format!(
+            "calendar-person-loading-{}",
+            person.id
+        )))
+        .debug_selector(|| PERSON_LOADING_TAG.into())
+        .flex_none()
+        .child(icon(IconName::Loader, 14., theme::text_muted()))
+        .tooltip(|window, cx| Tooltip::new(tr("calendar.view.loading")).build(window, cx))
+        .into_any_element()
+}
+
+fn failed_mark(person: &PersonCalendar) -> AnyElement {
+    div()
+        .id(SharedString::from(format!(
+            "calendar-person-failed-{}",
+            person.id
+        )))
+        .flex_none()
+        .child(icon(IconName::TriangleAlert, 14., theme::text_muted()))
+        .tooltip(|window, cx| Tooltip::new(tr("calendar.view.person_not_loaded")).build(window, cx))
+        .into_any_element()
 }
 
 /// The "..." menu of a person, in Teams' order.
@@ -747,7 +783,8 @@ fn color_menu(
 ) -> PopupMenu {
     let picked = person.color;
     let (automatic, automatic_id) = (app.clone(), person.id.clone());
-    let (swatches, swatches_id) = (app.clone(), person.id.clone());
+    let palette = Palette::new(app, person);
+    let (drawn, by_side_key, by_enter) = (palette.clone(), palette.clone(), palette);
     let (custom, custom_person) = (app.clone(), person.clone());
     menu.item(
         PopupMenuItem::new(tr("calendar.view.color_automatic"))
@@ -759,10 +796,14 @@ fn color_menu(
             }),
     )
     .item(
-        PopupMenuItem::element(move |_, _| color_swatches(&swatches, &swatches_id, picked))
-            .aria_label(tr("calendar.view.color"))
-            // Closes the menu after a swatch took the click.
-            .on_click(|_, _, _| {}),
+        PopupMenuItem::element_when_highlighted(move |is_highlighted, window, _| {
+            drawn.mark(is_highlighted, window);
+            drawn.draw()
+        })
+        .aria_label(tr("calendar.view.color"))
+        .on_side_keys(move |direction, window, _| by_side_key.step(direction, window))
+        // Closes the menu also after a swatch took the click.
+        .on_click(move |_, window, cx| by_enter.pick_marked(window, cx)),
     )
     .item(
         PopupMenuItem::new(tr("calendar.view.color_custom"))
@@ -773,110 +814,170 @@ fn color_menu(
     )
 }
 
-fn color_swatches(app: &Entity<CalendarState>, id: &str, picked: Option<u32>) -> Div {
-    v_flex()
-        .py(px(4.))
-        .gap(px(SWATCH_GAP))
-        .children(PERSON_COLORS.chunks(SWATCH_COLUMNS).map(|row| {
-            h_flex()
-                .gap(px(SWATCH_GAP))
-                .children(row.iter().map(|&color| {
-                    let (app, id) = (app.clone(), id.to_owned());
-                    div()
-                        .id(SharedString::from(format!("calendar-color-{color:06x}")))
-                        .size(px(SWATCH))
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        // The picked colour stands in a ring.
-                        .when(picked == Some(color), |swatch| swatch.bg(theme::text()))
-                        .hover(|swatch| swatch.opacity(0.85))
-                        .child(
-                            div()
-                                .size(px(SWATCH - 4.))
-                                .rounded_full()
-                                .bg(theme::color(color)),
-                        )
-                        .button_named(format!("{} #{color:06x}", tr("calendar.view.color")))
-                        .aria_toggled((picked == Some(color)).into())
-                        .on_press_in_menu(move |_, cx| {
-                            app.update(cx, |state, cx| {
-                                state.color_person_calendar(&id, Some(color), cx)
-                            })
-                        })
-                }))
-        }))
+/// The colours in the menu of a person, one row of the menu: the side keys go from one to the
+/// next, and Enter picks.
+#[derive(Clone)]
+struct Palette {
+    app: Entity<CalendarState>,
+    person: String,
+    picked: Option<u32>,
+    /// The colour for the keyboard, by its place.
+    at: Rc<Cell<usize>>,
+    /// Whether that colour has the ring: from a key on until the row is left.
+    is_marked: Rc<Cell<bool>>,
+}
+
+impl Palette {
+    fn new(app: &Entity<CalendarState>, person: &PersonCalendar) -> Self {
+        let picked = |color: &u32| Some(*color) == person.color;
+        let start = PERSON_COLORS.iter().position(picked).unwrap_or(0);
+        Palette {
+            app: app.clone(),
+            person: person.id.clone(),
+            picked: person.color,
+            at: Rc::new(Cell::new(start)),
+            is_marked: Rc::default(),
+        }
+    }
+
+    /// The first key only shows the ring when the pointer went to the row.
+    fn step(&self, direction: f32, window: &mut Window) {
+        window.refresh();
+        if !self.is_marked.get() {
+            return;
+        }
+        let by = if direction < 0. { -1 } else { 1 };
+        let to = self.at.get().saturating_add_signed(by);
+        self.at.set(to.min(PERSON_COLORS.len() - 1));
+    }
+
+    /// Not for a click beside the colours.
+    fn pick_marked(&self, window: &Window, cx: &mut App) {
+        if self.is_marked.get() && window.last_input_was_keyboard() {
+            self.pick(PERSON_COLORS[self.at.get()], cx);
+        }
+    }
+
+    fn pick(&self, color: u32, cx: &mut App) {
+        self.app.update(cx, |state, cx| {
+            state.color_person_calendar(&self.person, Some(color), cx)
+        });
+    }
+
+    fn mark(&self, is_highlighted: bool, window: &Window) {
+        let has_ring = self.is_marked.get() || window.last_input_was_keyboard();
+        self.is_marked.set(is_highlighted && has_ring);
+    }
+
+    fn draw(&self) -> Div {
+        let marked = (self.is_marked.get()).then(|| PERSON_COLORS[self.at.get()]);
+        let said = marked.map(|color| announcement("calendar-color-said", color_name(color)));
+        v_flex()
+            .py(px(4.))
+            .gap(px(SWATCH_GAP))
+            .children(PERSON_COLORS.chunks(SWATCH_COLUMNS).map(|line| {
+                let swatches = line.iter();
+                h_flex()
+                    .gap(px(SWATCH_GAP))
+                    .children(swatches.map(|color| self.swatch(*color, marked == Some(*color))))
+            }))
+            .children(said)
+    }
+
+    fn swatch(&self, color: u32, is_marked: bool) -> Stateful<Div> {
+        let is_picked = self.picked == Some(color);
+        let palette = self.clone();
+        div()
+            .id(SharedString::from(format!("calendar-color-{color:06x}")))
+            .relative()
+            .size(px(SWATCH))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            // The picked colour stands in a ring.
+            .when(is_picked, |swatch| swatch.bg(theme::text()))
+            .hover(|swatch| swatch.opacity(0.85))
+            .child(
+                div()
+                    .size(px(SWATCH - 4.))
+                    .rounded_full()
+                    .bg(theme::color(color)),
+            )
+            .when(is_marked, |swatch| {
+                swatch.child(round_ring(SWATCH_RING_TAG, SWATCH_RING_ROOM))
+            })
+            .button_named(color_name(color))
+            .aria_toggled(is_picked.into())
+            .on_press_in_menu(move |_, cx| palette.pick(color, cx))
+    }
+}
+
+fn color_name(color: u32) -> String {
+    format!("{} #{color:06x}", tr("calendar.view.color"))
 }
 
 fn outlook_row(
     calendar_state: &Entity<CalendarState>,
     accounts: &CalendarAccounts,
     calendar: &OutlookCalendarInfo,
-) -> Stateful<Div> {
+) -> PickerRow {
     let toggle = calendar_state.clone();
     let (calendar_id, group) = (calendar.id.clone(), calendar.group);
     // Turned on but refused for lack of permission: say why its events are missing.
     let no_access = calendar.selected && calendar.no_access;
     let color = outlook_calendar_index(accounts, &calendar.id, calendar.group)
         .map_or_else(theme::accent, theme::calendar_color);
-    calendar_row(
-        format!(
-            "calendar-picker-outlook-{}-{}",
-            if group { "group" } else { "mailbox" },
-            calendar.id
-        ),
-        calendar.name.clone(),
-        no_access.then(|| tr("calendar.view.outlook_no_access")),
-        calendar.selected,
-        color,
-        move |cx| {
+    let badge = no_access.then(|| {
+        div()
+            .flex_none()
+            .text_size(theme::text_caption())
+            .text_color(theme::text_muted())
+            .child(tr("calendar.view.outlook_no_access"))
+            .into_any_element()
+    });
+    PickerRow {
+        id: outlook_row_id(calendar),
+        press: Rc::new(move |cx| {
             toggle.update(cx, |state, cx| {
                 state.toggle_other_outlook_calendar(&calendar_id, group, cx)
             });
-        },
-    )
-    .when(no_access, |row| {
-        row.child(
-            div()
-                .flex_none()
-                .text_size(theme::text_caption())
-                .text_color(theme::text_muted())
-                .child(tr("calendar.view.outlook_no_access")),
-        )
-    })
+        }),
+        face: RowFace::Calendar(CalendarFace {
+            label: calendar.name.clone(),
+            note: no_access.then(|| tr("calendar.view.outlook_no_access")),
+            badge,
+            on: calendar.selected,
+            color,
+            menu: None,
+        }),
+    }
 }
 
 /// "Show all" / "Show fewer" under a long group.
 fn show_all_row(
     group_id: &str,
+    calendars: usize,
     expanded: bool,
-    calendar_state: Entity<CalendarState>,
-) -> Stateful<Div> {
-    let expand_id = group_id.to_owned();
-    let label = if expanded {
-        tr("calendar.view.show_fewer")
-    } else {
-        tr("calendar.view.show_all")
-    };
-    div()
-        .id(SharedString::from(format!("calendar-show-all-{group_id}")))
-        .pl(px(28.))
-        .h(px(ROW_HEIGHT))
-        .flex_none()
-        .flex()
-        .items_center()
-        .cursor_pointer()
-        .text_size(theme::text_small())
-        .text_color(theme::accent_text())
-        .button_named(label.clone())
-        .child(label)
-        .on_press(move |_, _, cx| {
-            calendar_state.update(cx, |state, cx| {
-                state.toggle_calendar_group_expanded(&expand_id, cx)
+    calendar_state: &Entity<CalendarState>,
+) -> Option<PickerRow> {
+    if !offers_show_all(calendars) {
+        return None;
+    }
+    let (app, group) = (calendar_state.clone(), group_id.to_owned());
+    Some(PickerRow {
+        id: format!("calendar-show-all-{group_id}"),
+        press: Rc::new(move |cx| {
+            app.update(cx, |state, cx| {
+                state.toggle_calendar_group_expanded(&group, cx)
             })
-        })
+        }),
+        face: RowFace::ShowAll(tr(match expanded {
+            true => "calendar.view.show_fewer",
+            false => "calendar.view.show_all",
+        })),
+    })
 }
 
 fn google_group(
@@ -885,7 +986,8 @@ fn google_group(
     account: &GoogleAccount,
     collapsed: bool,
     expanded: bool,
-) -> Div {
+    kept: &KeptRows,
+) -> PickerGroup {
     let selected: Vec<bool> = account
         .calendars
         .iter()
@@ -897,46 +999,53 @@ fn google_group(
         .map(|calendar| calendar.primary)
         .collect();
     let check = group_check(&selected);
-    let (toggle_group, expand) = (calendar_state.clone(), calendar_state.clone());
-    let group_id = account.id.clone();
-    let mut body = group(
-        format!("calendar-group-{}", account.id),
-        account.email.clone(),
-        check,
-        move |cx| {
-            toggle_group.update(cx, |state, cx| {
-                state.set_google_account_selected(&group_id, check != GroupCheck::All, cx)
-            })
-        },
-        GroupFold::new(calendar_state, &account.id, collapsed),
-        None,
-    );
-    if collapsed {
-        return body;
-    }
-    for index in listed_calendars(&selected, &primary, expanded) {
+    let (toggle_group, group_id) = (calendar_state.clone(), account.id.clone());
+    let google_row = |index: usize| {
         let calendar = &account.calendars[index];
         let toggle = calendar_state.clone();
         let (account_id, calendar_id) = (account.id.clone(), calendar.id.clone());
         let color = google_calendar_index(accounts, &account.id, &calendar.id)
             .map_or_else(theme::accent, theme::calendar_color);
-        body = body.child(calendar_row(
-            format!("calendar-picker-{}-{}", account.id, calendar.id),
-            calendar.summary.clone(),
-            None,
-            calendar.selected,
-            color,
-            move |cx| {
+        PickerRow {
+            id: format!("calendar-picker-{}-{}", account.id, calendar.id),
+            press: Rc::new(move |cx| {
                 toggle.update(cx, |state, cx| {
                     state.toggle_google_calendar_selected(&account_id, &calendar_id, cx)
                 });
-            },
-        ));
+            }),
+            face: RowFace::Calendar(CalendarFace {
+                label: calendar.summary.clone(),
+                note: None,
+                badge: None,
+                on: calendar.selected,
+                color,
+                menu: None,
+            }),
+        }
+    };
+    let row_id = |calendar: &str| format!("calendar-picker-{}-{calendar}", account.id);
+    let is_kept = |index: usize| kept.contains(row_id(&account.calendars[index].id).as_str());
+    let listed = shown_calendars(&selected, &primary, expanded, is_kept);
+    let rows = (listed.into_iter()).map(google_row).chain(show_all_row(
+        &account.id,
+        account.calendars.len(),
+        expanded,
+        calendar_state,
+    ));
+    PickerGroup {
+        id: format!("calendar-group-{}", account.id),
+        title: account.email.clone(),
+        check,
+        toggle: Rc::new(move |cx| {
+            toggle_group.update(cx, |state, cx| {
+                state.set_google_account_selected(&group_id, check != GroupCheck::All, cx)
+            })
+        }),
+        fold: GroupFold::new(calendar_state, &account.id, collapsed),
+        menu: None,
+        tag: None,
+        rows: unless_collapsed(collapsed, rows),
     }
-    if offers_show_all(account.calendars.len()) {
-        body = body.child(show_all_row(&account.id, expanded, expand));
-    }
-    body
 }
 
 fn caldav_group(
@@ -944,7 +1053,7 @@ fn caldav_group(
     accounts: &CalendarAccounts,
     account: &CalDavAccount,
     collapsed: bool,
-) -> Div {
+) -> PickerGroup {
     let selected: Vec<bool> = account
         .calendars
         .iter()
@@ -952,250 +1061,70 @@ fn caldav_group(
         .collect();
     let check = group_check(&selected);
     let (toggle_group, group_id) = (calendar_state.clone(), account.id.clone());
-    let mut body = group(
-        format!("calendar-group-caldav-{}", account.id),
-        format!("CalDAV · {}", account.display_name),
-        check,
-        move |cx| {
-            toggle_group.update(cx, |state, cx| {
-                state.set_caldav_account_selected(&group_id, check != GroupCheck::All, cx)
-            })
-        },
-        GroupFold::new(calendar_state, &account.id, collapsed),
-        None,
-    );
-    if collapsed {
-        return body;
-    }
-    for calendar in &account.calendars {
+    let caldav_row = |calendar: &CalDavCalendarInfo| {
         let toggle = calendar_state.clone();
         let (account_id, calendar_id) = (account.id.clone(), calendar.id.clone());
-        let color_index = accounts
-            .google_accounts
-            .iter()
-            .map(|account| account.calendars.len())
-            .sum::<usize>()
-            + 1
-            + accounts
-                .caldav_accounts
-                .iter()
-                .flat_map(|account| account.calendars.iter().map(|c| c.id.as_str()))
-                .position(|id| id == calendar.id)
-                .unwrap_or(0);
-        body = body.child(calendar_row(
-            format!("calendar-picker-caldav-{}-{}", account.id, calendar.id),
-            calendar.summary.clone(),
-            None,
-            calendar.selected,
-            theme::calendar_color(color_index),
-            move |cx| {
+        PickerRow {
+            id: format!("calendar-picker-caldav-{}-{}", account.id, calendar.id),
+            press: Rc::new(move |cx| {
                 toggle.update(cx, |state, cx| {
                     state.toggle_caldav_calendar_selected(&account_id, &calendar_id, cx)
                 });
-            },
-        ));
+            }),
+            face: RowFace::Calendar(CalendarFace {
+                label: calendar.summary.clone(),
+                note: None,
+                badge: None,
+                on: calendar.selected,
+                color: theme::calendar_color(caldav_color_index(accounts, &calendar.id)),
+                menu: None,
+            }),
+        }
+    };
+    PickerGroup {
+        id: format!("calendar-group-caldav-{}", account.id),
+        title: format!("CalDAV · {}", account.display_name),
+        check,
+        toggle: Rc::new(move |cx| {
+            toggle_group.update(cx, |state, cx| {
+                state.set_caldav_account_selected(&group_id, check != GroupCheck::All, cx)
+            })
+        }),
+        fold: GroupFold::new(calendar_state, &account.id, collapsed),
+        menu: None,
+        tag: None,
+        rows: unless_collapsed(collapsed, account.calendars.iter().map(caldav_row)),
     }
-    body
 }
 
-fn ics_row(
-    calendar_state: &Entity<CalendarState>,
-    subscription: &IcsSubscription,
-) -> Stateful<Div> {
+/// The CalDAV calendars take their colours after Outlook and the Google calendars.
+fn caldav_color_index(accounts: &CalendarAccounts, calendar: &str) -> usize {
+    let google = accounts.google_accounts.iter();
+    let google: usize = google.map(|account| account.calendars.len()).sum();
+    let mut caldav = (accounts.caldav_accounts.iter()).flat_map(|account| &account.calendars);
+    let place = caldav.position(|listed| listed.id == calendar);
+    1 + google + place.unwrap_or(0)
+}
+
+fn ics_row(calendar_state: &Entity<CalendarState>, subscription: &IcsSubscription) -> PickerRow {
     let toggle = calendar_state.clone();
     let id = subscription.id.clone();
-    calendar_row(
-        format!("calendar-picker-ics-{}", subscription.id),
-        subscription.summary.clone(),
-        None,
-        subscription.selected,
-        theme::calendar_color(8),
-        move |cx| {
+    PickerRow {
+        id: format!("calendar-picker-ics-{}", subscription.id),
+        press: Rc::new(move |cx| {
             toggle.update(cx, |state, cx| {
                 state.toggle_ics_subscription_selected(&id, cx)
             })
-        },
-    )
-}
-
-/// Folds the calendars under a group header.
-#[derive(Clone)]
-struct GroupFold {
-    calendar: Entity<CalendarState>,
-    group: String,
-    /// As it is drawn.
-    collapsed: bool,
-}
-
-impl GroupFold {
-    fn new(calendar: &Entity<CalendarState>, group: &str, collapsed: bool) -> Self {
-        GroupFold {
-            calendar: calendar.clone(),
-            group: group.to_owned(),
-            collapsed,
-        }
+        }),
+        face: RowFace::Calendar(CalendarFace {
+            label: subscription.summary.clone(),
+            note: None,
+            badge: None,
+            on: subscription.selected,
+            color: theme::calendar_color(8),
+            menu: None,
+        }),
     }
-
-    fn is_open(&self, cx: &App) -> bool {
-        let prefs = &self.calendar.read(cx).calendar_prefs;
-        !prefs.group_collapsed(&self.group)
-    }
-
-    fn toggle(&self, cx: &mut App) {
-        self.calendar.update(cx, |state, cx| {
-            state.update_calendar_prefs(|prefs| prefs.toggle_group(&self.group), cx)
-        })
-    }
-}
-
-/// Group header: chevron to collapse, a check box for the whole group, the title.
-fn group(
-    id: String,
-    title: String,
-    check: GroupCheck,
-    toggle: impl Fn(&mut App) + 'static,
-    fold: GroupFold,
-    menu: Option<AnyElement>,
-) -> Div {
-    let open = !fold.collapsed;
-    let is_open = {
-        let fold = fold.clone();
-        move |cx: &App| fold.is_open(cx)
-    };
-    v_flex().w_full().pt(px(6.)).child(
-        h_flex()
-            .h(px(ROW_HEIGHT))
-            .flex_none()
-            .w_full()
-            .items_center()
-            .gap(px(6.))
-            .child(
-                div()
-                    .id(SharedString::from(format!("{id}-chevron")))
-                    .button_named(joined([title.clone(), open_words(open)]))
-                    .flex_none()
-                    .cursor_pointer()
-                    .child(icon(
-                        if open {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        },
-                        14.,
-                        theme::text_muted(),
-                    ))
-                    .on_fold(open, is_open, move |_, _, cx| fold.toggle(cx)),
-            )
-            .child(
-                div()
-                    .id(SharedString::from(format!("{id}-check")))
-                    .role(Role::CheckBox)
-                    .aria_label(title.clone())
-                    .aria_toggled(toggled(check))
-                    .flex_none()
-                    .cursor_pointer()
-                    .child(check_box(check, theme::accent()))
-                    .on_press(move |_, _, cx| toggle(cx)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(theme::text_label())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::text())
-                    .child(title),
-            )
-            .children(menu),
-    )
-}
-
-fn toggled(check: GroupCheck) -> Toggled {
-    match check {
-        GroupCheck::All => Toggled::True,
-        GroupCheck::Some => Toggled::Mixed,
-        GroupCheck::None => Toggled::False,
-    }
-}
-
-/// `note` is what the row draws after the label, as that it is loading.
-fn calendar_row(
-    id: impl Into<ElementId>,
-    label: String,
-    note: Option<String>,
-    on: bool,
-    color: Hsla,
-    on_click: impl Fn(&mut App) + 'static,
-) -> Stateful<Div> {
-    let check = if on {
-        GroupCheck::All
-    } else {
-        GroupCheck::None
-    };
-    let on_click = Rc::new(on_click);
-    let press = on_click.clone();
-    h_flex()
-        .id(id)
-        .h(px(ROW_HEIGHT))
-        .flex_none()
-        .w_full()
-        .items_center()
-        .gap(px(8.))
-        .pl(px(24.))
-        .pr(px(4.))
-        .rounded(px(6.))
-        .cursor_pointer()
-        .hover(|row| row.bg(theme::popup_hover()))
-        .on_click(move |_, _, cx| on_click(cx))
-        .child(
-            h_flex()
-                .id("calendar")
-                .role(Role::CheckBox)
-                .aria_label(joined([label.clone(), note.unwrap_or_default()]))
-                .aria_toggled(toggled(check))
-                .on_a11y_action(AccessibleAction::Click, move |_, _, cx| press(cx))
-                .flex_1()
-                .min_w_0()
-                .gap(px(8.))
-                .child(check_box(check, color))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(theme::text_label())
-                        .text_color(theme::text())
-                        .child(label),
-                ),
-        )
-}
-
-/// Check box in the calendar's colour: filled with a tick when on, a dash when partly on.
-fn check_box(check: GroupCheck, color: Hsla) -> Div {
-    div()
-        .size(px(CHECK_SIZE))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(3.))
-        .map(|check_box| match check {
-            GroupCheck::All => {
-                check_box
-                    .bg(color)
-                    .child(icon(IconName::Check, 10., theme::on_accent()))
-            }
-            GroupCheck::Some => check_box.bg(color.opacity(0.5)).child(
-                div()
-                    .w(px(8.))
-                    .h(px(2.))
-                    .rounded_full()
-                    .bg(theme::on_accent()),
-            ),
-            // Lines stay soft: an empty box is a light fill of the calendar colour.
-            GroupCheck::None => check_box.bg(color.opacity(0.22)),
-        })
 }
 
 #[cfg(test)]
