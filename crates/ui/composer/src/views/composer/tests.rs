@@ -3562,6 +3562,63 @@ two https://c.d"
     }
 
     #[gpui_kit::test]
+    fn a_message_is_scheduled_with_the_keyboard(cx: &mut TestAppContext) {
+        let _english = crate::i18n::locale_test_lock();
+        let mut typist = typist(cx);
+        typist.act(|window, _| window.activate_a11y_for_test());
+        let composer = typist.composer.clone();
+        typist.act(|window, cx| {
+            composer.update(cx, |composer, cx| {
+                composer.set_conversation("a", window, cx);
+            })
+        });
+        let open_menu = |typist: &mut Typist<'_>| {
+            typist.act(|window, cx| {
+                composer.update(cx, |composer, cx| composer.open_schedule_menu(cx));
+                window.render_frame(cx);
+            });
+            goes_to(typist, "f20")
+        };
+        let blocked = open_menu(&mut typist);
+        assert!(blocked.contains("Nothing to schedule yet"), "{blocked}");
+        assert!(goes_to(&mut typist, "escape").starts_with("Type a message"));
+
+        typist.type_text("ab");
+        press_button(&mut typist, "Attach file");
+        typist.act(|window, cx| {
+            window.dispatch_action(Box::new(crate::views::actions::ScheduleSend), cx)
+        });
+        let first = goes_to(&mut typist, "f20");
+        assert!(!typist.cx.read(|cx| composer.read(cx).attach_menu.open));
+        assert_eq!(goes_to(&mut typist, "up"), "Custom...");
+        assert_eq!(goes_to(&mut typist, "tab"), first);
+        assert!(goes_to(&mut typist, "escape").starts_with("Type a message"));
+
+        assert_eq!(open_menu(&mut typist), "Schedule send");
+        assert_eq!(presses(&mut typist, "enter"), first);
+        goes_to(&mut typist, "up");
+        assert_eq!(presses(&mut typist, "enter"), "Time");
+        let last_day = goes_to(&mut typist, "shift-tab");
+        assert!(last_day.contains(", "), "{last_day}");
+        assert_eq!(presses(&mut typist, "space"), last_day);
+        let chosen = |typist: &Typist<'_>| typist.cx.read(|cx| composer.read(cx).chosen_day());
+        let day = chosen(&typist);
+        while goes_to(&mut typist, "up") != "Custom..." {}
+        assert_eq!(presses(&mut typist, "enter"), "Time");
+        assert_eq!(chosen(&typist), day);
+        // The time field has a stop for each of its parts.
+        let mut stop = "Time".to_owned();
+        for _ in 0..4 {
+            if stop == "Time" {
+                stop = goes_to(&mut typist, "tab");
+            }
+        }
+        assert_eq!(stop, "Schedule");
+        assert!(presses(&mut typist, "enter").starts_with("Type a message"));
+        assert!(typist.cx.read(|cx| composer.read(cx).is_scheduling()));
+    }
+
+    #[gpui_kit::test]
     fn the_emoji_picker_keeps_its_own_keys(cx: &mut TestAppContext) {
         let _english = crate::i18n::locale_test_lock();
         let mut typist = typist(cx);
@@ -7404,7 +7461,7 @@ two https://c.d"
                 assert_eq!(composer.schedule_blocker(cx), None);
                 composer.open_schedule_picker(cx);
                 assert!(composer.shares_in_main(), "no time is chosen yet");
-                composer.activate_schedule_row(window, cx);
+                composer.schedule_preset(0, window, cx);
                 assert!(composer.is_scheduling());
                 assert!(!composer.shares_in_main());
             });

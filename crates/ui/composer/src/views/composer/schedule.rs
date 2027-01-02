@@ -1,3 +1,4 @@
+use app_ui_kit::list_cursor::TabStop as _;
 use app_ui_kit::spoken::{SpokenControl as _, joined, read_news};
 use chrono::{DateTime, Local, Utc};
 use gpui_kit::component::time_field::{TimeField, TimeFieldState};
@@ -38,14 +39,7 @@ pub(super) struct CustomForm {
 pub(super) struct SchedulePopover {
     stage: Stage,
     presets: Vec<Preset>,
-    highlighted: usize,
     custom: Option<CustomForm>,
-}
-
-impl SchedulePopover {
-    fn custom_index(&self) -> usize {
-        self.presets.len()
-    }
 }
 
 fn preset_glyph(kind: PresetKind) -> &'static str {
@@ -56,7 +50,11 @@ fn preset_glyph(kind: PresetKind) -> &'static str {
     }
 }
 
-fn menu_row(id: ElementId, name: String, highlighted: bool) -> Stateful<Div> {
+fn schedule_rows() -> Stateful<Div> {
+    v_flex().id("schedule-rows").role(Role::Menu)
+}
+
+fn menu_row(id: ElementId, name: String) -> Stateful<Div> {
     h_flex()
         .id(id)
         .role(Role::MenuItem)
@@ -70,8 +68,8 @@ fn menu_row(id: ElementId, name: String, highlighted: bool) -> Stateful<Div> {
         .text_size(theme::text_label())
         .text_color(theme::text())
         .cursor_pointer()
-        .when(highlighted, |row| row.bg(theme::popup_hover()))
         .hover(|row| row.bg(theme::popup_hover()))
+        .tab_stop_with_ring_inside()
 }
 
 /// The text, the quotes with the app cards, and the files, to tell whether the user changed
@@ -124,9 +122,9 @@ impl Composer {
         self.schedule = Some(SchedulePopover {
             stage: Stage::Menu,
             presets: Vec::new(),
-            highlighted: 0,
             custom: None,
         });
+        self.menu_keys.take_keyboard();
         cx.notify();
     }
 
@@ -139,9 +137,9 @@ impl Composer {
         self.schedule = Some(SchedulePopover {
             stage: Stage::Picker,
             presets: presets(Local::now()),
-            highlighted: 0,
             custom: None,
         });
+        self.menu_keys.take_keyboard();
         cx.notify();
     }
 
@@ -152,42 +150,12 @@ impl Composer {
         }
     }
 
-    pub(super) fn move_schedule_highlight(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let Some(popover) = self.schedule.as_mut() else {
-            return;
-        };
-        if !matches!(popover.stage, Stage::Picker) {
-            return;
-        }
-        if popover.custom.is_some() {
-            return;
-        }
-        let count = popover.presets.len() + 1;
-        popover.highlighted =
-            (popover.highlighted as isize + delta).rem_euclid(count as isize) as usize;
-        cx.notify();
-    }
-
-    pub(super) fn activate_schedule_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(popover) = self.schedule.as_ref() else {
-            return;
-        };
-        let highlighted = popover.highlighted;
-        let on_custom_row = highlighted == popover.custom_index();
-        let custom_open = popover.custom.is_some();
-        match popover.stage {
-            Stage::Menu => {
-                if self.schedule_blocker(cx).is_none() {
-                    self.open_schedule_picker(cx);
-                }
-            }
-            Stage::Picker if custom_open => self.confirm_custom(window, cx),
-            Stage::Picker if on_custom_row => self.expand_custom(window, cx),
-            Stage::Picker => self.schedule_preset(highlighted, window, cx),
-        }
-    }
-
-    fn schedule_preset(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn schedule_preset(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(preset) = self
             .schedule
             .as_ref()
@@ -199,7 +167,6 @@ impl Composer {
         if validate(at, Local::now()).is_err() {
             if let Some(popover) = self.schedule.as_mut() {
                 popover.presets = presets(Local::now());
-                popover.highlighted = 0;
             }
             cx.notify();
             return;
@@ -208,6 +175,11 @@ impl Composer {
     }
 
     fn expand_custom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The day and the time chosen so far stay.
+        if let Some(form) = (self.schedule.as_ref()).and_then(|popover| popover.custom.as_ref()) {
+            let time_field = form.time_field.clone();
+            return time_field.update(cx, |field, cx| field.focus(window, cx));
+        }
         let (dates, time) = CustomDates::new(Local::now());
         let time_field = time_field(time, window, cx);
         time_field.update(cx, |field, cx| field.focus(window, cx));
@@ -220,6 +192,11 @@ impl Composer {
             });
         }
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(super) fn chosen_day(&self) -> Option<chrono::NaiveDate> {
+        Some(self.schedule.as_ref()?.custom.as_ref()?.dates.selected)
     }
 
     fn custom_choice(&self, cx: &App) -> Result<DateTime<Local>, String> {
@@ -367,12 +344,19 @@ impl Composer {
     pub(super) fn render_schedule(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let popover = self.schedule.as_ref()?;
         let body = match popover.stage {
-            Stage::Menu => self.render_schedule_menu(cx),
+            Stage::Menu => v_flex().child(self.render_schedule_menu(cx)),
             Stage::Picker => self.render_schedule_picker(popover, cx),
         };
         Some(
             v_flex()
                 .id("schedule-popover")
+                .map(|menu| {
+                    self.with_menu_keys(
+                        menu,
+                        |this, window, cx| this.close_schedule(window, cx),
+                        cx,
+                    )
+                })
                 .map(|menu| self.beside_the_box(menu))
                 .w(px(match popover.stage {
                     Stage::Menu => MENU_WIDTH,
@@ -390,16 +374,13 @@ impl Composer {
         )
     }
 
-    fn render_schedule_menu(&self, cx: &mut Context<Self>) -> Div {
+    fn render_schedule_menu(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let blocker = self.schedule_blocker(cx);
-        let row = menu_row(
-            "schedule-send-entry".into(),
-            tr("composer.schedule.send"),
-            true,
-        )
-        .child(symbol("schedule_send", ICON_SIZE, theme::text_soft()))
-        .child(tr("composer.schedule.send"));
+        let row = menu_row("schedule-send-entry".into(), tr("composer.schedule.send"))
+            .child(symbol("schedule_send", ICON_SIZE, theme::text_soft()))
+            .child(tr("composer.schedule.send"));
         let row = match blocker {
+            // The keyboard gets here as well: it is the only row, and its reason is read.
             Some(reason) => row
                 .aria_label(joined([tr("composer.schedule.send"), reason.clone()]))
                 .aria_disabled(true)
@@ -408,17 +389,16 @@ impl Composer {
                 .tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx)),
             None => row.on_click(cx.listener(|this, _, _, cx| this.open_schedule_picker(cx))),
         };
-        v_flex().child(row)
+        schedule_rows().child(row)
     }
 
     fn render_schedule_picker(&self, popover: &SchedulePopover, cx: &mut Context<Self>) -> Div {
-        let mut list = v_flex();
+        let mut list = schedule_rows().aria_label(tr("composer.schedule.send"));
         for (index, preset) in popover.presets.iter().enumerate() {
             list = list.child(
                 menu_row(
                     ElementId::Name(format!("schedule-preset-{index}").into()),
                     joined([preset.label.clone(), preset.time_label.clone()]),
-                    index == popover.highlighted && popover.custom.is_none(),
                 )
                 .child(symbol(
                     preset_glyph(preset.kind),
@@ -446,22 +426,17 @@ impl Composer {
                     .bg(theme::popup_hover()),
             )
             .child(
-                menu_row(
-                    "schedule-custom".into(),
-                    tr("composer.schedule.custom"),
-                    popover.highlighted == popover.custom_index() && popover.custom.is_none(),
-                )
-                .child(symbol("event", ICON_SIZE, theme::text_soft()))
-                .child(tr("composer.schedule.custom"))
-                .on_click(cx.listener(|this, _, window, cx| this.expand_custom(window, cx))),
+                menu_row("schedule-custom".into(), tr("composer.schedule.custom"))
+                    .aria_expanded(popover.custom.is_some())
+                    .child(symbol("event", ICON_SIZE, theme::text_soft()))
+                    .child(tr("composer.schedule.custom"))
+                    .on_click(cx.listener(|this, _, window, cx| this.expand_custom(window, cx))),
             );
-        if let Some(custom) = popover.custom.as_ref() {
-            list = list.child(self.render_custom_form(custom, cx));
-        }
-        list
+        let form = (popover.custom.as_ref()).map(|custom| self.render_custom_form(custom, cx));
+        v_flex().child(list).children(form)
     }
 
-    fn render_custom_form(&self, custom: &CustomForm, cx: &mut Context<Self>) -> Div {
+    fn render_custom_form(&self, custom: &CustomForm, cx: &mut Context<Self>) -> Stateful<Div> {
         let choice = self.custom_choice(cx);
         let days = custom.dates.days();
         let chips = days.into_iter().enumerate().map(|(index, day)| {
@@ -469,8 +444,10 @@ impl Composer {
             let date = day.date;
             div()
                 .id(ElementId::Name(format!("schedule-day-{index}").into()))
-                .button_named(day.label.clone())
+                .role(Role::RadioButton)
+                .aria_label(day.label.clone())
                 .aria_toggled(selected.into())
+                .tab_stop_with_ring()
                 .h(px(26.))
                 .px(px(8.))
                 .flex()
@@ -500,9 +477,18 @@ impl Composer {
         });
         let valid = choice.is_ok();
         v_flex()
+            .id("schedule-form")
+            .group_named(tr("composer.schedule.custom"))
             .gap(px(8.))
             .p(px(10.))
-            .child(h_flex().flex_wrap().gap(px(6.)).children(chips))
+            .child(
+                h_flex()
+                    .id("schedule-days")
+                    .role(Role::RadioGroup)
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(chips),
+            )
             .child(
                 h_flex()
                     .gap(px(10.))
@@ -539,12 +525,13 @@ impl Composer {
                             .text_size(theme::text_label())
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(tr("composer.schedule.confirm"))
+                            .when(valid, |button| button.cursor_pointer())
                             .when(!valid, |button| button.opacity(DISABLED_OPACITY))
-                            .when(valid, |button| {
-                                button.cursor_pointer().on_click(cx.listener(
-                                    |this, _, window, cx| this.confirm_custom(window, cx),
-                                ))
-                            }),
+                            // Still a stop when its time passes, or the menu would lose the keyboard.
+                            .tab_stop_with_ring()
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.confirm_custom(window, cx)),
+                            ),
                     ),
             )
             .children(choice.err().map(|message| {
