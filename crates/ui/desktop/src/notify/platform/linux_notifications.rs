@@ -4,6 +4,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use futures_util::{FutureExt, StreamExt};
 use zbus::Connection;
@@ -174,7 +175,7 @@ impl History {
 }
 
 pub struct DesktopNotifications {
-    commands: Sender<Command>,
+    commands: UnboundedSender<Command>,
     events: Mutex<Receiver<NotificationEvent>>,
     startup: Mutex<Option<Startup>>,
     worker_gone: AtomicBool,
@@ -197,7 +198,7 @@ fn capabilities_support_actions(caps: &[String]) -> bool {
 impl DesktopNotifications {
     /// Clicks, replies and closes wake `waker`'s loop, which then polls them.
     pub fn start(waker: Waker) -> Option<Self> {
-        let (command_tx, command_rx) = channel();
+        let (command_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
         let (event_tx, event_rx) = channel();
         let (ready_tx, ready_rx) = channel();
         thread::Builder::new()
@@ -372,7 +373,7 @@ fn merge_sync_visible(
 }
 
 async fn worker(
-    commands: Receiver<Command>,
+    mut commands: UnboundedReceiver<Command>,
     events: Sender<NotificationEvent>,
     ready: Sender<Result<Capabilities, String>>,
     waker: Waker,
@@ -452,16 +453,17 @@ async fn worker(
                     handle_closed(&message, &by_dbus, &mut history, &events, &waker);
                 }
             }
-            _ = tokio::time::sleep(Duration::from_millis(40)) => {
+            first = commands.recv() => {
                 let mut latest: Option<Vec<BusNotification>> = None;
                 let mut close = Vec::new();
                 let mut withdraw = Vec::new();
                 let mut clear_history = false;
-                loop {
-                    match commands.try_recv() {
-                        Ok(Command::Shutdown) | Err(TryRecvError::Disconnected) => return,
-                        Err(TryRecvError::Empty) => break,
-                        Ok(Command::Sync { visible, close: closing, withdraw: withdrawing, clear_history: clear }) => {
+                let Some(first) = first else { return };
+                let mut next = Some(first);
+                while let Some(command) = next {
+                    match command {
+                        Command::Shutdown => return,
+                        Command::Sync { visible, close: closing, withdraw: withdrawing, clear_history: clear } => {
                             close.extend(closing);
                             withdraw.extend(withdrawing);
                             clear_history |= clear;
@@ -471,6 +473,7 @@ async fn worker(
                             });
                         }
                     }
+                    next = commands.try_recv().ok();
                 }
                 if let Some(visible) = latest {
                     apply_sync(

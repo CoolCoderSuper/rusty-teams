@@ -13,9 +13,6 @@ pub fn heartbeat() {
     windows_impl::heartbeat();
 }
 
-#[cfg(not(windows))]
-pub fn heartbeat() {}
-
 #[cfg(windows)]
 pub fn end_process_copy() -> bool {
     windows_impl::end_process_copy()

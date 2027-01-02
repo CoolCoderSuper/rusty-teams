@@ -299,6 +299,7 @@ fn claim_or_queue(
     claimed
 }
 
+#[cfg(windows)]
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 
 fn data_path(name: &str) -> PathBuf {
@@ -855,6 +856,7 @@ fn main() {
             if !arguments.autostart && !arguments.no_window {
                 cx.activate(true);
             }
+            #[cfg(windows)]
             cx.spawn(async move |cx| {
                 loop {
                     app_base::native_dumps::heartbeat();
