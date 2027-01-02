@@ -6,6 +6,10 @@ use crate::profile::{AgentProfile, OutputFormat};
 pub const UNTRUSTED_OPEN: &str = "<teams_content>";
 #[cfg(test)]
 pub const UNTRUSTED_CLOSE: &str = "</teams_content>";
+/// Only for a run that may read all allowed chats.
+pub(crate) const OTHER_CHATS_HINT: &str =
+    " and list the newest messages of other chats (`recent_messages`)";
+
 macro_rules! answer_with_tools {
     () => {
         concat!(
@@ -107,6 +111,8 @@ pub struct AgentAction {
     pub working_dir: String,
     pub prompt_template: String,
     pub ask_extra_instructions: bool,
+    /// A run reads every chat the user allowed, not only the one it was started from (ADR 0153).
+    pub all_chats: bool,
     pub extra_args: String,
     /// Teams servers in the config of the agent that a run must not use: those of other accounts.
     #[serde(skip)]
@@ -124,10 +130,15 @@ impl AgentAction {
 
     /// The untouched "Build this" prompt offers a wake-up only to agents that can be woken.
     pub(crate) fn prompt_template_for(&self, profile: &AgentProfile) -> String {
-        if self.prompt_template == BUILD_TEMPLATE && !can_be_woken(profile) {
-            return BUILD_TEMPLATE.replace(wakeup_hint!(), "");
+        let template = if self.prompt_template == BUILD_TEMPLATE && !can_be_woken(profile) {
+            BUILD_TEMPLATE.replace(wakeup_hint!(), "")
+        } else {
+            self.prompt_template.clone()
+        };
+        match self.all_chats {
+            true => template,
+            false => template.replace(OTHER_CHATS_HINT, ""),
         }
-        self.prompt_template.clone()
     }
 
     pub fn answer_this(agent_id: &str) -> Self {
@@ -138,6 +149,7 @@ impl AgentAction {
             working_dir: ANSWER_WORKING_DIR.to_string(),
             prompt_template: ANSWER_TEMPLATE.to_string(),
             ask_extra_instructions: false,
+            all_chats: false,
             extra_args: ANSWER_ARGS.to_string(),
             servers_off: Vec::new(),
         }
@@ -151,6 +163,7 @@ impl AgentAction {
             working_dir: BUILD_WORKING_DIR.to_string(),
             prompt_template: BUILD_TEMPLATE.to_string(),
             ask_extra_instructions: true,
+            all_chats: false,
             extra_args: BUILD_ARGS.to_string(),
             servers_off: Vec::new(),
         }
@@ -260,7 +273,10 @@ mod tests {
 
     #[test]
     fn only_the_untouched_build_prompt_drops_the_wakeup_for_agents_that_cannot_resume() {
-        let build = AgentAction::build_this("x");
+        let build = AgentAction {
+            all_chats: true,
+            ..AgentAction::build_this("x")
+        };
         let without_wakeup = build.prompt_template_for(&AgentProfile::codex_host());
         assert!(!without_wakeup.contains("schedule_wakeup"));
         assert!(without_wakeup.ends_with("agent \"{agent}\". {extra}"));
@@ -279,6 +295,23 @@ mod tests {
             edited.prompt_template_for(&AgentProfile::codex_host()),
             edited.prompt_template
         );
+    }
+
+    #[test]
+    fn a_run_hears_about_other_chats_only_when_it_may_read_them() {
+        let profile = AgentProfile::claude_host();
+        for action in [AgentAction::answer_this("x"), AgentAction::build_this("x")] {
+            let own_chat = action.prompt_template_for(&profile);
+            assert!(!own_chat.contains("other chats") && !own_chat.contains("recent_messages"));
+            let all = AgentAction {
+                all_chats: true,
+                ..action
+            };
+            assert!(
+                all.prompt_template_for(&profile)
+                    .contains("recent_messages")
+            );
+        }
     }
 
     #[test]

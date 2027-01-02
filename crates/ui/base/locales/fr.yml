@@ -1916,6 +1916,8 @@ agents:
     api_key_unreadable: "Le trousseau de cet ordinateur n'a pas fourni la clé API. Déverrouillez le trousseau ou saisissez à nouveau la clé dans les paramètres."
     ask_extra: "Demander des instructions supplémentaires"
     ask_extra_detail: "Boîte de dialogue avant chaque exécution"
+    all_chats: "Lire toutes les conversations autorisées"
+    all_chats_detail: "Si désactivé, l'agent ne lit que la conversation d'où vous le lancez"
     base_url: "URL de base"
     base_url_hint: "Compatible OpenAI, /v1 inclus."
     choose_agent: "Choisissez un agent"

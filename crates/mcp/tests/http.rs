@@ -2366,7 +2366,7 @@ async fn an_agent_asks_for_a_window_and_writes_freely_once_it_is_granted() {
         false,
     );
     let reconnected = harness
-        .client_with_token(&harness.hub.session_token("app-run"))
+        .client_with_token(&harness.hub.session_token("app-run", None))
         .await;
     let free_until = |body: String| {
         let body: Value = serde_json::from_str(&body).unwrap();
@@ -2399,7 +2399,7 @@ async fn wakeups_require_the_callers_own_session_and_a_short_prompt() {
             ("no-resume".to_owned(), AppSession::default()),
         ]));
     let first = harness
-        .client_with_token(&harness.hub.session_token("first"))
+        .client_with_token(&harness.hub.session_token("first", None))
         .await;
     let global = harness.client().await;
     let args = |session: &str, prompt: &str| {
@@ -2414,7 +2414,7 @@ async fn wakeups_require_the_callers_own_session_and_a_short_prompt() {
         assert!(error, "{body}");
     }
     let no_resume = harness
-        .client_with_token(&harness.hub.session_token("no-resume"))
+        .client_with_token(&harness.hub.session_token("no-resume", None))
         .await;
     for session in ["no-resume", "first"] {
         let (error, body) = call(&no_resume, "schedule_wakeup", args(session, "check")).await;
@@ -2440,7 +2440,7 @@ async fn follow_ups_require_the_callers_own_session_and_a_readable_chat() {
             wakeable,
         )]));
     let first = harness
-        .client_with_token(&harness.hub.session_token("first"))
+        .client_with_token(&harness.hub.session_token("first", None))
         .await;
     let global = harness.client().await;
     let args = |conversation: &str| {
@@ -2472,10 +2472,10 @@ async fn a_claimed_session_id_never_borrows_another_runs_window() {
             ("second".to_owned(), claude),
         ]));
     let first = harness
-        .client_with_token(&harness.hub.session_token("first"))
+        .client_with_token(&harness.hub.session_token("first", None))
         .await;
     let second = harness
-        .client_with_token(&harness.hub.session_token("second"))
+        .client_with_token(&harness.hub.session_token("second", None))
         .await;
     let global = harness.client().await;
     let args = json!({
@@ -3215,13 +3215,22 @@ async fn get_image_refuses_foreign_hidden_and_unknown_targets() {
 }
 
 async fn command(harness: &Harness, path: &str, asked: Value) -> (u16, Value) {
+    command_with_token(harness, TOKEN, path, asked).await
+}
+
+async fn command_with_token(
+    harness: &Harness,
+    token: &str,
+    path: &str,
+    asked: Value,
+) -> (u16, Value) {
     let response = reqwest::Client::new()
         .post(format!(
             "http://{}{}/{path}",
             harness.server.addr,
             mcp::COMMAND_ROUTE
         ))
-        .bearer_auth(TOKEN)
+        .bearer_auth(token)
         .body(asked.to_string())
         .send()
         .await
@@ -3230,6 +3239,64 @@ async fn command(harness: &Harness, path: &str, asked: Value) -> (u16, Value) {
         response.status().as_u16(),
         response.json().await.unwrap_or_default(),
     )
+}
+
+#[tokio::test]
+async fn a_run_on_one_chat_reaches_no_other() {
+    let harness = Harness::start(true).await;
+    let token = harness
+        .hub
+        .session_token("run", Some([ALLOWED_CHAT.to_owned()].into()));
+    let run = harness.client_with_token(&token).await;
+    let everyone = harness.client().await;
+    let ids = |body: &str| -> Vec<String> {
+        let chats = json_of(body)["chats"].as_array().unwrap().clone();
+        let id = |chat: &Value| chat["id"].as_str().unwrap().to_owned();
+        chats.iter().map(id).collect()
+    };
+    let (_, body) = call(&everyone, "list_chats", json!({})).await;
+    assert!(ids(&body).iter().any(|id| id == MEETING_CHAT));
+    let (_, body) = call(&run, "list_chats", json!({})).await;
+    assert_eq!(ids(&body), [ALLOWED_CHAT]);
+
+    let read = |chat: &str| json!({"conversation_id": chat});
+    assert!(!call(&run, "read_messages", read(ALLOWED_CHAT)).await.0);
+    assert!(!call(&everyone, "read_messages", read(CHANNEL)).await.0);
+    for other in [MEETING_CHAT, CHANNEL] {
+        let (error, body) = call(&run, "read_messages", read(other)).await;
+        assert!(error && body.contains("not allowed"), "{body}");
+    }
+    let write = json!({"conversation_id": MEETING_CHAT, "text": "Hello"});
+    assert!(call(&run, "write_message", write).await.0);
+    assert!(harness.hub.pending_proposal(MEETING_CHAT).is_none());
+
+    let list = |token: String| {
+        let harness = &harness;
+        async move { command_with_token(harness, &token, "conversation/list", json!({})).await }
+    };
+    let (status, all) = list(TOKEN.to_owned()).await;
+    assert_eq!(status, 200, "{all}");
+    assert!(all.to_string().contains(MEETING_CHAT));
+    let (status, own) = list(token).await;
+    assert_eq!(status, 200, "{own}");
+    assert!(own.to_string().contains(ALLOWED_CHAT) && !own.to_string().contains(MEETING_CHAT));
+
+    harness.hub.allow_in_session("run", CHANNEL);
+    assert!(!call(&run, "read_messages", read(CHANNEL)).await.0);
+    let (_, body) = call(&run, "list_chats", json!({})).await;
+    assert_eq!(ids(&body), [ALLOWED_CHAT]);
+
+    let wider = harness.hub.session_token("run", None);
+    let (_, body) = call(
+        &harness.client_with_token(&wider).await,
+        "list_chats",
+        json!({}),
+    )
+    .await;
+    assert!(
+        ids(&body).len() > 1,
+        "an action that reads all allowed chats"
+    );
 }
 
 #[tokio::test]

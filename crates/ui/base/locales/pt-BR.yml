@@ -1912,6 +1912,8 @@ agents:
     api_key_unreadable: "O chaveiro deste computador não retornou a chave de API. Desbloqueie o chaveiro ou digite a chave novamente nas configurações."
     ask_extra: "Pedir instruções extras"
     ask_extra_detail: "Caixa de diálogo antes de cada execução"
+    all_chats: "Ler todos os chats permitidos"
+    all_chats_detail: "Desativado, o agente lê apenas o chat em que você o inicia"
     base_url: "URL base"
     base_url_hint: "Compatível com OpenAI, incluindo /v1."
     choose_agent: "Escolha um agente"

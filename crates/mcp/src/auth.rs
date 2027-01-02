@@ -1,4 +1,4 @@
-use crate::hub::AgentHub;
+use crate::hub::{AgentHub, SessionAccess};
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::header::{AUTHORIZATION, HOST, ORIGIN};
@@ -11,14 +11,25 @@ use subtle::ConstantTimeEq;
 #[derive(Clone, Debug)]
 pub(crate) enum Caller {
     Global,
-    Session(String),
+    Session(SessionAccess),
 }
 
 impl Caller {
     pub(crate) fn session_id(&self) -> Option<&str> {
         match self {
             Self::Global => None,
-            Self::Session(id) => Some(id),
+            Self::Session(access) => Some(&access.session_id),
+        }
+    }
+
+    /// The hub as this caller may see it, `None` when nothing limits the caller.
+    pub(crate) fn limited(&self, hub: &AgentHub) -> Option<Arc<AgentHub>> {
+        match self {
+            Self::Session(SessionAccess {
+                only: Some(conversations),
+                ..
+            }) => Some(hub.limited_to(conversations)),
+            _ => None,
         }
     }
 }

@@ -1916,6 +1916,8 @@ agents:
     api_key_unreadable: "Chuỗi khóa của máy tính này không trả về khóa API. Hãy mở khóa chuỗi khóa hoặc nhập lại khóa trong phần cài đặt."
     ask_extra: "Hỏi hướng dẫn bổ sung"
     ask_extra_detail: "Hiện hộp thoại trước mỗi lượt chạy"
+    all_chats: "Đọc mọi cuộc trò chuyện được phép"
+    all_chats_detail: "Khi tắt, tác nhân chỉ đọc cuộc trò chuyện nơi bạn khởi chạy nó"
     base_url: "URL cơ sở"
     base_url_hint: "Tương thích với OpenAI, bao gồm /v1."
     choose_agent: "Chọn một trợ lý AI"

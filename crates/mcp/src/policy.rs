@@ -182,6 +182,28 @@ impl AgentPolicy {
         Some(shown.strip_prefix(r"\\?\").unwrap_or(shown).to_owned())
     }
 
+    /// What is left for an agent run that works on these conversations. What other runs answered
+    /// can hold messages of other conversations.
+    pub fn limited_to(self, conversations: &BTreeSet<String>) -> Self {
+        let limit = |access: Access| {
+            let allowed = conversations.iter().filter(|id| access.allows(id));
+            let allowed: BTreeSet<String> = allowed.cloned().collect();
+            match allowed.is_empty() {
+                true => Access::None,
+                false => Access::Selected(allowed),
+            }
+        };
+        let mut granted = self.granted;
+        granted.retain(|granted| conversations.contains(granted));
+        AgentPolicy {
+            chats: limit(self.chats),
+            channels: limit(self.channels),
+            granted,
+            runs: false,
+            ..self
+        }
+    }
+
     pub fn access(&self, kind: ConversationKind) -> &Access {
         match kind {
             ConversationKind::Chat | ConversationKind::Meeting => &self.chats,
@@ -310,6 +332,24 @@ mod tests {
         assert!(!policy.can_read(ConversationKind::Chat, "c2"));
         policy.enabled = false;
         assert!(!policy.can_write(ConversationKind::Chat, "c1"));
+    }
+
+    #[test]
+    fn a_run_on_one_conversation_reaches_no_other() {
+        use ConversationKind::{Channel, Chat};
+        let mut all = policy(Access::All, Access::All, true);
+        all.runs = true;
+        all.granted = ["c1".to_owned(), "c2".to_owned()].into();
+        let limited = all.limited_to(&["c1".to_owned()].into());
+        assert!(limited.can_write(Chat, "c1") && limited.can_read(Channel, "c1"));
+        assert!(!limited.can_read(Chat, "c2") && !limited.can_read_any_kind("c2"));
+        assert!(!limited.runs, "the answers of other runs quote other chats");
+        let none =
+            policy(selected(&["c2"]), Access::None, true).limited_to(&["c1".to_owned()].into());
+        assert!(
+            !none.can_read_any_kind("c1"),
+            "the limit allows nothing by itself"
+        );
     }
 
     #[test]

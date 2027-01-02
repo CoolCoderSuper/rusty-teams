@@ -1916,6 +1916,8 @@ agents:
     api_key_unreadable: "這部電腦的金鑰圈未傳回 API 金鑰。請解除鎖定金鑰圈，或在設定中重新輸入金鑰。"
     ask_extra: "要求輸入額外指示"
     ask_extra_detail: "每次執行前顯示對話方塊"
+    all_chats: "讀取所有允許的聊天"
+    all_chats_detail: "關閉時，代理程式只會讀取您啟動它的聊天"
     base_url: "Base URL"
     base_url_hint: "須相容於 OpenAI 格式，包含 /v1。"
     choose_agent: "選擇代理程式"

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -496,7 +496,7 @@ impl AgentRuns {
             &action,
             RESUME_PROMPT,
             &run.session_id,
-            mcp_bridge::session_endpoint(&run.session_id, cx).as_ref(),
+            mcp_bridge::run_endpoint(run, self.reach(run, action.all_chats), cx).as_ref(),
             mcp_config_directory().as_deref(),
         )
         .map_err(|error| describe_invocation(&error))?;
@@ -685,8 +685,13 @@ impl AgentRuns {
         let (session_id, prompt) = match &options.session {
             Some(target) => {
                 let session_id = target.session_id.clone();
-                let prompt =
-                    agents::build_session_prompt(&context, extra, &session_id, &profile.id);
+                let prompt = agents::build_session_prompt(
+                    &action,
+                    &context,
+                    extra,
+                    &session_id,
+                    &profile.id,
+                );
                 (session_id, prompt)
             }
             None => {
@@ -737,7 +742,10 @@ impl AgentRuns {
             run.push_step(tr("agent_run.mcp_off"));
         }
         match inbox {
-            Some(inbox) => self.deliver(run_id, inbox, profile.environment.clone(), prompt, cx),
+            Some(inbox) => {
+                mcp_bridge::allow_in_session(&inbox.session.session_id, conversation_id, cx);
+                self.deliver(run_id, inbox, profile.environment.clone(), prompt, cx)
+            }
             None => self.dispatch(run_id, cx),
         }
         if let Some(working_dir) = chosen_working_dir {
@@ -971,7 +979,9 @@ impl AgentRuns {
             .filter(|profile| profile.is_chat())
         {
             self.mark_launching(run_id);
-            let endpoint = mcp_bridge::session_endpoint(&run.session_id, cx);
+            let all_chats = (self.settings.actions.iter())
+                .any(|action| action.id == run.action_id && action.all_chats);
+            let endpoint = mcp_bridge::run_endpoint(&run, self.reach(&run, all_chats), cx);
             self.spawn_chat(run_id, profile, prompt, endpoint, cx);
             self.forget_resumed_revision_outcomes(run_id, cx);
             self.persist(cx);
@@ -997,6 +1007,18 @@ impl AgentRuns {
             ),
         }
         self.persist(cx);
+    }
+
+    /// The chats a run may reach, `None` for all allowed ones: those its session got messages
+    /// from, because a wake-up or a revision can be about an earlier one.
+    fn reach(&self, run: &AgentRun, all_chats: bool) -> Option<BTreeSet<String>> {
+        let of_session = |other: &&AgentRun| other.session_id == run.session_id;
+        (!all_chats).then(|| {
+            (self.runs.iter().filter(of_session))
+                .chain([run])
+                .map(|run| run.conversation_id.clone())
+                .collect()
+        })
     }
 
     fn launch_plan(
@@ -1029,7 +1051,7 @@ impl AgentRuns {
             prompt,
             &run.session_id,
             run.sent_to.as_ref(),
-            mcp_bridge::session_endpoint(&run.session_id, cx).as_ref(),
+            mcp_bridge::run_endpoint(run, self.reach(run, action.all_chats), cx).as_ref(),
         )
         .map(|plan| (plan, profile.output))
         .map_err(|error| describe_invocation(&error))
@@ -1509,6 +1531,7 @@ pub(super) mod tests {
             working_dir: std::env::temp_dir().to_string_lossy().into_owned(),
             prompt_template: "{message}".to_owned(),
             ask_extra_instructions: false,
+            all_chats: false,
             extra_args: String::new(),
             ..AgentAction::default()
         };
@@ -1991,6 +2014,27 @@ pub(super) mod tests {
             assert!(received.contains("write_message"));
             assert!(received.contains("19:chat"));
             assert!(received.starts_with(r#"{"type":"auth","token":"tok"}"#));
+        }
+
+        #[gpui_kit::test]
+        fn a_session_reaches_every_chat_it_got_messages_from(cx: &mut TestAppContext) {
+            let (_, runs) = setup(cx, SESSION_COMMAND);
+            runs.update(cx, |runs, _| {
+                let run = |id, session: &str, chat: &str| AgentRun {
+                    session_id: session.to_owned(),
+                    conversation_id: chat.to_owned(),
+                    ..super::finished_run(id)
+                };
+                runs.runs = vec![
+                    run(1, "one", "19:a"),
+                    run(2, "one", "19:b"),
+                    run(3, "two", "19:c"),
+                ];
+                let latest = runs.get(2).unwrap();
+                let chats = ["19:a".to_owned(), "19:b".to_owned()].into();
+                assert_eq!(runs.reach(latest, false), Some(chats));
+                assert_eq!(runs.reach(latest, true), None);
+            });
         }
 
         #[gpui_kit::test]

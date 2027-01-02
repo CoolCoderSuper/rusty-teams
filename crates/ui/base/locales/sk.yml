@@ -1916,6 +1916,8 @@ agents:
     api_key_unreadable: "Zväzok kľúčov tohto počítača nevrátil kľúč API. Odomknite zväzok kľúčov alebo zadajte kľúč znova v nastaveniach."
     ask_extra: "Vyžiadať ďalšie pokyny"
     ask_extra_detail: "Dialóg pred každým spustením"
+    all_chats: "Čítať všetky povolené chaty"
+    all_chats_detail: "Ak je vypnuté, agent číta iba chat, z ktorého ho spustíte"
     base_url: "Základná URL adresa"
     base_url_hint: "Kompatibilné s OpenAI vrátane /v1."
     choose_agent: "Vybrať agenta"

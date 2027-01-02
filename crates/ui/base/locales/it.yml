@@ -1916,6 +1916,8 @@ agents:
     api_key_unreadable: "Il portachiavi di questo computer non ha restituito la chiave API. Sbloccare il portachiavi o inserire di nuovo la chiave nelle impostazioni."
     ask_extra: Richiedi istruzioni aggiuntive
     ask_extra_detail: Finestra di dialogo prima di ogni esecuzione
+    all_chats: "Leggi tutte le chat autorizzate"
+    all_chats_detail: "Se disattivato, l'agente legge solo la chat da cui lo avvii"
     base_url: URL di base
     base_url_hint: "Compatibile con OpenAI, incluso /v1."
     choose_agent: Scegli un agente

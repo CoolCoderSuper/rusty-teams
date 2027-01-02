@@ -6,12 +6,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
+use axum::{Extension, Router};
 use chrono::{DateTime, Utc};
 use rmcp::handler::server::wrapper::Parameters;
 use serde::Deserialize;
@@ -19,6 +19,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use store::{SavedRecording, Store};
 
+use crate::auth::Caller;
 use crate::events::{cursor_from_seq, parse_cursor};
 use crate::hub::{
     AbsenceChange, AgentHub, AppRequest, CallParticipantAction, CallParticipantRole, ChosenMeeting,
@@ -241,10 +242,18 @@ pub async fn dispatch(
 }
 
 async fn answer(
-    State(commands): State<Commands>,
+    State(mut commands): State<Commands>,
+    Extension(caller): Extension<Caller>,
     Path((noun, verb)): Path<(String, String)>,
     body: String,
 ) -> Response {
+    if let (Some(hub), Some(tools)) = (
+        caller.limited(&commands.hub),
+        commands.tools.limited_for(&caller),
+    ) {
+        commands.hub = hub;
+        commands.tools = tools;
+    }
     let result = run_command(&commands, &noun, &verb, &body).await;
     match result {
         Ok(value) => as_json(StatusCode::OK, &value),

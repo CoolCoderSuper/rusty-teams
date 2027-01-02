@@ -1916,6 +1916,8 @@ agents:
     api_key_unreadable: "Der Schlüsselbund dieses Computers hat den API-Schlüssel nicht zurückgegeben. Entsperren Sie den Schlüsselbund, oder geben Sie den Schlüssel in den Einstellungen neu ein."
     ask_extra: "Zusätzliche Anweisungen abfragen"
     ask_extra_detail: "Dialog vor jeder Ausführung"
+    all_chats: "Alle erlaubten Chats lesen"
+    all_chats_detail: "Ausgeschaltet liest der Agent nur den Chat, in dem Sie ihn starten"
     base_url: "Basis-URL"
     base_url_hint: "OpenAI-kompatibel, einschliesslich /v1."
     choose_agent: "Agent auswählen"

@@ -617,8 +617,8 @@ impl AgentsSettings {
                             })
                         })
                 }));
-        let ask = action.ask_extra_instructions;
-        let (ask_this, delete_this) = (this.clone(), this.clone());
+        let (ask, all_chats) = (action.ask_extra_instructions, action.all_chats);
+        let (ask_this, all_this, delete_this) = (this.clone(), this.clone(), this.clone());
         v_flex()
             .w_full()
             .child(back_row(super::display_action_label(&action.label), cx))
@@ -681,6 +681,16 @@ impl AgentsSettings {
                 )
                 .on_press(move |_, _, cx| {
                     ask_this.update(cx, |this, cx| this.set_ask_extra(!ask, cx))
+                })
+                .into_any_element(),
+                switch_row(
+                    "action-all-chats",
+                    tr("agents.settings.all_chats"),
+                    tr("agents.settings.all_chats_detail"),
+                    all_chats,
+                )
+                .on_press(move |_, _, cx| {
+                    all_this.update(cx, |this, cx| this.set_all_chats(!all_chats, cx))
                 })
                 .into_any_element(),
                 text_setting(

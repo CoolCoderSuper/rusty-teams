@@ -660,9 +660,14 @@ pub fn servers_beside_own_agents(cx: &App) -> Vec<String> {
         .collect()
 }
 
-pub fn session_mcp_endpoint(session_id: &str, cx: &App) -> Option<McpEndpoint> {
+/// With `only` the run reaches no other conversations (ADR 0153).
+pub fn session_mcp_endpoint(
+    session_id: &str,
+    only: Option<BTreeSet<String>>,
+    cx: &App,
+) -> Option<McpEndpoint> {
     let mut endpoint = mcp_endpoint(cx)?;
-    endpoint.token = first(cx)?.read(cx).hub.session_token(session_id);
+    endpoint.token = first(cx)?.read(cx).hub.session_token(session_id, only);
     Some(endpoint)
 }
 
@@ -672,6 +677,12 @@ pub fn configured_endpoint(store: &Arc<Store>, cx: &App) -> Option<McpEndpoint> 
         url: endpoint_url(api.hub.policy().port),
         token: api.token.clone(),
     })
+}
+
+pub fn allow_in_session(session_id: &str, conversation_id: &str, cx: &App) {
+    if let Some(api) = first(cx) {
+        (api.read(cx).hub).allow_in_session(session_id, conversation_id);
+    }
 }
 
 pub fn rename_session_tokens(from: &str, to: &str, cx: &App) {

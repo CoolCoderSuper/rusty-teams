@@ -2179,18 +2179,30 @@ impl TeamsTools {
             .collect()
     }
 
+    /// These tools for a caller that may reach only one conversation.
+    pub(crate) fn limited_for(&self, caller: &Caller) -> Option<Self> {
+        let hub = caller.limited(&self.hub)?;
+        Some(TeamsTools {
+            hub,
+            ..self.clone()
+        })
+    }
+
     /// Appends what became of this agent's earlier writes. `wait_for_event` brings those of the types it was asked for as events, so only the others are left for here.
     async fn call_with_outcomes(
         &self,
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let request = with_proven_session(request, authenticated_caller(&context));
+        let caller = authenticated_caller(&context);
+        let limited = self.limited_for(&caller);
+        let tools = limited.as_ref().unwrap_or(self);
+        let request = with_proven_session(request, caller);
         // One that comes after the wait collected its events is an event of the next wait.
         let left_for_next_wait = waited_types(&request);
-        let mut response = self
+        let mut response = tools
             .tool_router
-            .call(ToolCallContext::new(self, request, context))
+            .call(ToolCallContext::new(tools, request, context))
             .await?;
         let CallToolResponse::Complete(result) = &mut response else {
             return Ok(response);
@@ -2199,7 +2211,7 @@ impl TeamsTools {
             .into_iter()
             .filter(|name| !left_for_next_wait.contains(name))
             .collect();
-        let unseen = self.take_readable_outcomes(&self.writers(), Some(&others));
+        let unseen = tools.take_readable_outcomes(&tools.writers(), Some(&others));
         if !unseen.is_empty() {
             let outcomes: Vec<_> = unseen.iter().map(crate::UnseenOutcome::to_event).collect();
             result.content.push(ContentBlock::text(render(
@@ -2582,7 +2594,9 @@ impl ServerHandler for TeamsTools {
     ) -> Result<CustomResult, ErrorData> {
         let supported = supports_cache_hints(&context);
         if request.method.starts_with("events/") {
-            return crate::events::handle_custom(&request, &self.hub, supported, &self.writers());
+            let limited = authenticated_caller(&context).limited(&self.hub);
+            let hub = limited.as_ref().unwrap_or(&self.hub);
+            return crate::events::handle_custom(&request, hub, supported, &self.writers());
         }
         Err(crate::skills::unknown_request(&request.method))
     }

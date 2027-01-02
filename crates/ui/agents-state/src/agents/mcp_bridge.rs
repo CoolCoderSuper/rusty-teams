@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use gpui_kit::*;
 
@@ -9,10 +9,17 @@ pub fn endpoint(cx: &App) -> Option<agents::McpEndpoint> {
     })
 }
 
-pub fn session_endpoint(session_id: &str, cx: &App) -> Option<agents::McpEndpoint> {
-    crate::agent_api::session_mcp_endpoint(session_id, cx).map(|endpoint| agents::McpEndpoint {
-        url: endpoint.url,
-        token: endpoint.token,
+/// How a run reaches Teams: with `only` no more than these chats.
+pub fn run_endpoint(
+    run: &super::AgentRun,
+    only: Option<BTreeSet<String>>,
+    cx: &App,
+) -> Option<agents::McpEndpoint> {
+    crate::agent_api::session_mcp_endpoint(&run.session_id, only, cx).map(|endpoint| {
+        agents::McpEndpoint {
+            url: endpoint.url,
+            token: endpoint.token,
+        }
     })
 }
 
@@ -34,6 +41,10 @@ pub fn conversation_readable(conversation_id: &str, cx: &App) -> bool {
 
 pub fn allow_chat(conversation_id: &str, cx: &mut App) {
     crate::agent_api::allow_chat(conversation_id, cx);
+}
+
+pub fn allow_in_session(session_id: &str, conversation_id: &str, cx: &App) {
+    crate::agent_api::allow_in_session(session_id, conversation_id, cx);
 }
 
 pub fn rename_session_tokens(from: &str, to: &str, cx: &App) {

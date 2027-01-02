@@ -1667,6 +1667,8 @@ agents:
     api_key_unreadable: "このコンピューターのキーリングから API キーを取得できませんでした。キーリングのロックを解除するか、設定でキーをもう一度入力してください。"
     ask_extra: "追加の指示を確認する"
     ask_extra_detail: "実行のたびにダイアログを表示"
+    all_chats: "許可したすべてのチャットを読む"
+    all_chats_detail: "オフの場合、エージェントは開始元のチャットだけを読みます"
     base_url: "ベース URL"
     base_url_hint: "OpenAI 互換。/v1 まで含めます。"
     choose_agent: "エージェントを選択"

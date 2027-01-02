@@ -1328,11 +1328,19 @@ struct HubState {
     app_answers: HashMap<u64, oneshot::Sender<AppAnswer>>,
     app_asked: u64,
     app_sessions: HashMap<String, AppSession>,
-    session_tokens: HashMap<String, String>,
+    session_tokens: HashMap<String, SessionAccess>,
     revisions: HashMap<String, Revision>,
     outcomes: Outcomes,
     /// The latest accepted messages, oldest first.
     deliveries: VecDeque<Delivery>,
+}
+
+/// What the credential of an agent run stands for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SessionAccess {
+    pub(crate) session_id: String,
+    /// The only conversations the run may reach.
+    pub(crate) only: Option<BTreeSet<String>>,
 }
 
 /// What became of an accepted message after it went to the outbox.
@@ -1353,15 +1361,17 @@ pub const NO_WINDOW: &str =
     "Rusty Teams runs without a window, so nobody can confirm or see this there";
 
 pub struct AgentHub {
-    state: Mutex<HubState>,
-    wake: Notify,
+    state: Arc<Mutex<HubState>>,
+    wake: Arc<Notify>,
+    /// Set in the view of an agent run that works on these conversations.
+    only: Option<BTreeSet<String>>,
     proposal_permits: Arc<Semaphore>,
     /// Held while older messages load.
     older_loads: Arc<tokio::sync::Mutex<()>>,
     store: Arc<Store>,
     ui: UnboundedSender<UiEvent>,
-    headless: std::sync::atomic::AtomicBool,
-    sign_in_needed: std::sync::atomic::AtomicBool,
+    headless: Arc<std::sync::atomic::AtomicBool>,
+    sign_in_needed: Arc<std::sync::atomic::AtomicBool>,
     /// Identifies this process's event sequence so cursors from an earlier run are detected.
     epoch: String,
     /// Whether the app read the chat list since it started and since the live updates last broke
@@ -1377,22 +1387,49 @@ const FIRST_LIST_LIMIT: Duration = Duration::from_secs(30);
 impl AgentHub {
     pub fn new(store: Arc<Store>, policy: AgentPolicy, ui: UnboundedSender<UiEvent>) -> Arc<Self> {
         Arc::new(AgentHub {
-            state: Mutex::new(HubState {
+            state: Arc::new(Mutex::new(HubState {
                 store: Some(store.clone()),
                 policy,
                 ..HubState::default()
-            }),
-            wake: Notify::new(),
+            })),
+            wake: Arc::default(),
+            only: None,
             proposal_permits: Arc::new(Semaphore::new(PROPOSAL_PERMITS)),
             older_loads: Arc::default(),
             store,
             ui,
-            headless: std::sync::atomic::AtomicBool::new(false),
-            sign_in_needed: std::sync::atomic::AtomicBool::new(false),
+            headless: Arc::default(),
+            sign_in_needed: Arc::default(),
             epoch: uuid::Uuid::new_v4().simple().to_string(),
             chat_list_read: tokio::sync::watch::Sender::new(false),
             started: Instant::now(),
         })
+    }
+
+    /// The same hub for an agent that may reach only these conversations.
+    pub(crate) fn limited_to(&self, conversations: &BTreeSet<String>) -> Arc<Self> {
+        Arc::new(AgentHub {
+            state: self.state.clone(),
+            wake: self.wake.clone(),
+            only: Some(conversations.clone()),
+            proposal_permits: self.proposal_permits.clone(),
+            older_loads: self.older_loads.clone(),
+            store: self.store.clone(),
+            ui: self.ui.clone(),
+            headless: self.headless.clone(),
+            sign_in_needed: self.sign_in_needed.clone(),
+            epoch: self.epoch.clone(),
+            chat_list_read: self.chat_list_read.clone(),
+            started: self.started,
+        })
+    }
+
+    fn effective_policy(&self, state: &HubState) -> AgentPolicy {
+        let policy = effective_policy(state);
+        match &self.only {
+            Some(conversations) => policy.limited_to(conversations),
+            None => policy,
+        }
     }
 
     pub fn set_chat_list_read(&self, read: bool) {
@@ -1451,28 +1488,44 @@ impl AgentHub {
         &self.older_loads
     }
 
-    /// The credential a run the app starts presents instead of the global token; it proves its session.
-    pub fn session_token(&self, session_id: &str) -> String {
+    /// The credential a run the app starts presents instead of the global token; it proves its
+    /// session. With `only` the run reaches no other conversations.
+    pub fn session_token(&self, session_id: &str, only: Option<BTreeSet<String>>) -> String {
         let mut state = self.lock();
-        if let Some(token) = state
-            .session_tokens
-            .iter()
-            .find_map(|(token, session)| (session == session_id).then(|| token.clone()))
-        {
-            return token;
+        let mut known = None;
+        for (token, access) in &mut state.session_tokens {
+            if access.session_id == session_id {
+                access.only = only.clone();
+                known = Some(token.clone());
+            }
         }
-        let token = crate::settings::random_token();
-        state
-            .session_tokens
-            .insert(token.clone(), session_id.to_owned());
-        token
+        known.unwrap_or_else(|| {
+            let token = crate::settings::random_token();
+            let access = SessionAccess {
+                session_id: session_id.to_owned(),
+                only: only.clone(),
+            };
+            state.session_tokens.insert(token.clone(), access);
+            token
+        })
+    }
+
+    /// The user sent the running session a message of another conversation.
+    pub fn allow_in_session(&self, session_id: &str, conversation_id: &str) {
+        for access in self.lock().session_tokens.values_mut() {
+            if access.session_id == session_id
+                && let Some(only) = &mut access.only
+            {
+                only.insert(conversation_id.to_owned());
+            }
+        }
     }
 
     /// A CLI that names its session itself keeps its credential under the new id.
     pub fn rename_session_tokens(&self, from: &str, to: &str) {
-        for session in self.lock().session_tokens.values_mut() {
-            if session == from {
-                *session = to.to_owned();
+        for access in self.lock().session_tokens.values_mut() {
+            if access.session_id == from {
+                access.session_id = to.to_owned();
             }
         }
     }
@@ -1480,19 +1533,19 @@ impl AgentHub {
     pub fn revoke_session_token(&self, session_id: &str) {
         self.lock()
             .session_tokens
-            .retain(|_, session| session != session_id);
+            .retain(|_, access| access.session_id != session_id);
     }
 
     pub fn clear_session_tokens(&self) {
         self.lock().session_tokens.clear();
     }
 
-    pub(crate) fn authenticate_session(&self, presented: &str) -> Option<String> {
+    pub(crate) fn authenticate_session(&self, presented: &str) -> Option<SessionAccess> {
         self.lock()
             .session_tokens
             .iter()
-            .find_map(|(token, session)| {
-                bool::from(presented.as_bytes().ct_eq(token.as_bytes())).then(|| session.clone())
+            .find_map(|(token, access)| {
+                bool::from(presented.as_bytes().ct_eq(token.as_bytes())).then(|| access.clone())
             })
     }
 
@@ -1605,7 +1658,7 @@ impl AgentHub {
     }
 
     pub fn policy(&self) -> AgentPolicy {
-        effective_policy(&self.lock())
+        self.effective_policy(&self.lock())
     }
 
     pub fn free_writing_grants(&self) -> Vec<(String, FreeWriting)> {
@@ -1848,7 +1901,7 @@ impl AgentHub {
         };
         if proposal.direct {
             let state = self.lock();
-            proposal.direct = proposal.may_skip_review(&state, &effective_policy(&state));
+            proposal.direct = proposal.may_skip_review(&state, &self.effective_policy(&state));
         }
         if !proposal.direct && self.is_headless() {
             return Err(NO_WINDOW.to_owned());
@@ -2014,7 +2067,7 @@ impl AgentHub {
             }
         };
         let conversation_id = &proposal.conversation_id;
-        let policy = effective_policy(&state);
+        let policy = self.effective_policy(&state);
         policy.can_write(kind, conversation_id) && proposal.may_skip_review(&state, &policy)
     }
 
@@ -2042,7 +2095,7 @@ impl AgentHub {
 
     fn may_write_directly(&self, state: &HubState, proposal: &Proposal) -> bool {
         let conversation_id = &proposal.conversation_id;
-        let policy = effective_policy(state);
+        let policy = self.effective_policy(state);
         let kind = crate::tools::conversation_kind(&self.store, conversation_id);
         let can_write = match kind.ok().flatten() {
             Some(kind) => policy.can_write(kind, conversation_id),
@@ -2407,7 +2460,7 @@ impl AgentHub {
             .map(|revision| revision.conversation_id.clone())
             .collect();
         state.outcomes.touch(writers, now);
-        let policy = effective_policy(&state);
+        let policy = self.effective_policy(&state);
         let visible = state.outcomes.take(writers, |outcome| {
             policy.enabled
                 && policy.can_read_any_kind(&outcome.conversation_id)
@@ -2588,7 +2641,8 @@ impl AgentHub {
             .ok()
             .flatten()
             .is_some_and(|kind| {
-                effective_policy(&state).can_write(kind, &reaction.conversation_id)
+                self.effective_policy(&state)
+                    .can_write(kind, &reaction.conversation_id)
             });
         if !can_write
             || needs_review(
@@ -2814,7 +2868,7 @@ impl AgentHub {
         writers: Option<&[String]>,
     ) -> (Vec<ScannedEvent>, bool) {
         let state = self.lock();
-        let policy = effective_policy(&state);
+        let policy = self.effective_policy(&state);
         let dropped = state
             .events
             .front()
@@ -2844,7 +2898,7 @@ impl AgentHub {
     /// Whether the current policy allows subscribing to events, optionally narrowed to one chat.
     pub fn events_authorized(&self, conversation_id: Option<&str>, meeting_events: bool) -> bool {
         let state = self.lock();
-        let policy = effective_policy(&state);
+        let policy = self.effective_policy(&state);
         if meeting_events {
             return policy.can_organize_meetings();
         }
@@ -2862,7 +2916,7 @@ impl AgentHub {
     pub(crate) fn conversation_access(&self, conversation_id: &str) -> Result<bool, ()> {
         conversation_access(
             &self.store,
-            &effective_policy(&self.lock()),
+            &self.effective_policy(&self.lock()),
             conversation_id,
         )
     }
@@ -3227,7 +3281,7 @@ impl AgentHub {
         compute_quiet: bool,
     ) -> (Vec<Event>, u64, Option<tokio::time::Instant>) {
         let state = self.lock();
-        let policy = effective_policy(&state);
+        let policy = self.effective_policy(&state);
         let events: Vec<Event> = state
             .events
             .iter()
@@ -5275,13 +5329,15 @@ mod tests {
     #[test]
     fn a_renamed_session_keeps_every_credential_and_revokes_them_together() {
         let (hub, _receiver, _store) = hub_with(open_policy());
-        let launched = hub.session_token("launched");
-        let joined = hub.session_token("named-by-cli");
+        let launched = hub.session_token("launched", None);
+        let joined = hub.session_token("named-by-cli", None);
         hub.rename_session_tokens("launched", "named-by-cli");
-        assert!([&launched, &joined].contains(&&hub.session_token("named-by-cli")));
+        assert!([&launched, &joined].contains(&&hub.session_token("named-by-cli", None)));
         for token in [&launched, &joined] {
             assert_eq!(
-                hub.authenticate_session(token).as_deref(),
+                hub.authenticate_session(token)
+                    .map(|access| access.session_id)
+                    .as_deref(),
                 Some("named-by-cli")
             );
         }

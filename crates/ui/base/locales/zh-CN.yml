@@ -1916,6 +1916,8 @@ agents:
     api_key_unreadable: "此计算机的密钥环未返回 API 密钥。请解锁密钥环，或在设置中重新输入密钥。"
     ask_extra: "询问是否有补充说明"
     ask_extra_detail: "每次运行前显示对话框"
+    all_chats: "读取所有已授权的对话"
+    all_chats_detail: "关闭时，智能体只读取你启动它的对话"
     base_url: "基础 URL"
     base_url_hint: "与 OpenAI 兼容，需包含 /v1。"
     choose_agent: "选择智能体"

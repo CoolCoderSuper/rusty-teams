@@ -1916,6 +1916,8 @@ agents:
     api_key_unreadable: "This computer's keyring did not return the API key. Unlock the keyring, or enter the key again in the settings."
     ask_extra: "Ask for extra instructions"
     ask_extra_detail: "Dialog before each run"
+    all_chats: "Read all allowed chats"
+    all_chats_detail: "When off, the agent reads only the chat you start it from"
     base_url: "Base URL"
     base_url_hint: "OpenAI-compatible, including /v1."
     choose_agent: "Choose an agent"

@@ -499,6 +499,10 @@ impl AgentsSettings {
         });
     }
 
+    pub(super) fn set_all_chats(&mut self, all: bool, cx: &mut Context<Self>) {
+        self.update_action(cx, move |action| action.all_chats = all);
+    }
+
     pub(super) fn set_ask_extra(&mut self, ask: bool, cx: &mut Context<Self>) {
         self.update_action(cx, move |action| action.ask_extra_instructions = ask);
     }
