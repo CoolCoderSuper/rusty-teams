@@ -7,6 +7,7 @@ use gpui_kit::*;
 use image::{Frame, RgbaImage};
 use teams_core::BarApp;
 
+use super::app_picture::app_picture;
 use super::avatar::square_avatar;
 use crate::data::Directory;
 
@@ -26,26 +27,7 @@ fn source(directory: &Directory, url: &str) -> Option<Resource> {
 
 /// The coloured icon, or the initials of the name until it is there.
 pub(super) fn app_icon(directory: &Directory, app: &BarApp, size: f32) -> AnyElement {
-    let radius = (size / 5.).round();
-    let name = app.app.name.clone();
-    let initials = move || square_avatar(&name, &name, size, radius).into_any_element();
-    let icon = (app.app.icon_url.as_deref()).and_then(|url| source(directory, url));
-    let Some(icon) = icon else {
-        return initials();
-    };
-    div()
-        .size(px(size))
-        .flex_none()
-        .rounded(px(radius))
-        .overflow_hidden()
-        .child(
-            img(ImageSource::Resource(icon))
-                .size_full()
-                .object_fit(ObjectFit::Cover)
-                .with_loading(initials.clone())
-                .with_fallback(initials),
-        )
-        .into_any_element()
+    app_picture(directory, &app.app.name, app.app.icon_url.as_deref(), size)
 }
 
 /// The outline as large as `size`, or the coloured icon of an app without one.

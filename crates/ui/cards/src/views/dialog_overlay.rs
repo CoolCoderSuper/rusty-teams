@@ -5,7 +5,6 @@ use gpui_kit::*;
 
 use super::adaptive_card::{card_text, card_view};
 use super::avatar::square_avatar;
-use super::image_memory::bounded;
 use super::widgets::symbol;
 use crate::app_state::{AppHandle, AppState};
 use crate::card_state::TaskDialogState;
@@ -13,6 +12,7 @@ use crate::i18n::tr;
 use crate::task_dialog::UrlDialogFrame;
 use crate::theme::{self, ElevatedSurface as _};
 use crate::window_corners::WindowCorners as _;
+use app_widgets::views::app_picture::even_icon;
 
 const BACKDROP_OPACITY: f32 = 0.55;
 const PANEL_MARGIN: f32 = 32.;
@@ -319,12 +319,12 @@ pub fn app_icon(
         let name = name.to_owned();
         move || square_avatar(&name, &name, size, radius).into_any_element()
     };
-    let source: Option<ImageSource> = match url {
+    let source = match url {
         Some(url) if teams_core::is_account_image_url(url) => state
             .directory
             .image(url)
-            .map(|entry| bounded(entry.path.clone())),
-        Some(url) => Some(bounded(url.to_owned())),
+            .map(|entry| Resource::Path(entry.path.clone().into())),
+        Some(url) => Some(Resource::Uri(url.to_owned().into())),
         None => None,
     };
     match source {
@@ -334,7 +334,7 @@ pub fn app_icon(
             .rounded(px(radius))
             .overflow_hidden()
             .child(
-                img(source)
+                img(even_icon(source))
                     .size_full()
                     .object_fit(ObjectFit::Cover)
                     .with_loading(initials.clone())

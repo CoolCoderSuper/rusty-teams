@@ -24,4 +24,4 @@ pub(crate) use app_people::views::{
     channel_menu, channel_share_dialog, chat_menu, out_of_office_dialog, profile_card,
 };
 pub(crate) use app_ui_kit::{image_memory, scroll_edge, widgets};
-pub(crate) use app_widgets::views::{app_hooks, avatar, shortcuts};
+pub(crate) use app_widgets::views::{app_hooks, app_picture, avatar, shortcuts};
