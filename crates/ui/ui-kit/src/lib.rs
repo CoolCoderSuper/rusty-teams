@@ -25,6 +25,7 @@ pub mod settings_controls;
 pub mod settings_file;
 pub mod settings_rows;
 pub mod settings_search;
+pub mod shown_when_reached;
 pub mod spinner;
 pub mod spoken;
 pub mod submitted_text;

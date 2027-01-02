@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use app_ui_kit::list_cursor::TabStop as _;
+use app_ui_kit::shown_when_reached::shown_when_reached;
 use app_ui_kit::spoken::{SpokenControl as _, joined};
 use calling::{CaptionState, HoldState, MeetingRole, Modality, VideoKey};
 use gpui_kit::assets::IconName;
@@ -486,32 +487,33 @@ fn more_overlay(
     } else {
         (MORE_INSET, MORE_INSET)
     };
+    let button = Button::new(SharedString::from(format!("call-tile-more-{mri}")))
+        .icon(IconName::Ellipsis)
+        .ghost()
+        .xsmall()
+        .size(px(MORE_SIZE))
+        .rounded_full()
+        // Theme colours: a dark chip looked out of place on light-mode tiles.
+        .toast_surface()
+        .text_color(theme::text())
+        .accessibility_label(more_label)
+        .tooltip(tr("calls.organizer.more"))
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, cx| {
+            let state = app.read(cx);
+            let Some(call) = state.call.as_ref() else {
+                return popup;
+            };
+            tile_menu(popup, &app, &call.model, &mri_owned, &name, own)
+        });
     div()
         .absolute()
         .top(px(top))
         .right(px(right))
-        .opacity(0.)
-        .group_hover(group, |more| more.opacity(1.))
-        .child(
-            Button::new(SharedString::from(format!("call-tile-more-{mri}")))
-                .icon(IconName::Ellipsis)
-                .ghost()
-                .xsmall()
-                .size(px(MORE_SIZE))
-                .rounded_full()
-                // Theme colours: a dark chip looked out of place on light-mode tiles.
-                .toast_surface()
-                .text_color(theme::text())
-                .accessibility_label(more_label)
-                .tooltip(tr("calls.organizer.more"))
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, cx| {
-                    let state = app.read(cx);
-                    let Some(call) = state.call.as_ref() else {
-                        return popup;
-                    };
-                    tile_menu(popup, &app, &call.model, &mri_owned, &name, own)
-                }),
-        )
+        .child(shown_when_reached(
+            SharedString::from(format!("call-tile-more-area-{mri}")),
+            group,
+            button,
+        ))
 }
 
 /// Adds the right-click menu and a "..." button that shows while the pointer is over the tile.

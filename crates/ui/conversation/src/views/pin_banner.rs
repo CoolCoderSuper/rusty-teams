@@ -4,7 +4,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use app_ui_kit::layout::ROW_PADDING;
+use app_ui_kit::list_cursor::TabStop as _;
 use app_ui_kit::render::elements::emoji_text;
+use app_ui_kit::shown_when_reached::shown_when_reached;
 use app_ui_kit::spoken::{SpokenControl as _, joined};
 
 use super::message_actions::Action;
@@ -107,9 +109,14 @@ fn icon_button(id: &'static str, label: &str, glyph: IconName, action: Action) -
             cx.stop_propagation();
             action(window, cx);
         })
+        .tab_stop_with_ring_inside()
 }
 
-pub fn render_pin_banner(data: PinBannerData, actions: PinBannerActions) -> AnyElement {
+pub fn render_pin_banner(
+    data: PinBannerData,
+    actions: PinBannerActions,
+    focus: FocusHandle,
+) -> AnyElement {
     let label = banner_label(&data);
     let PinBannerData {
         author,
@@ -125,6 +132,7 @@ pub fn render_pin_banner(data: PinBannerData, actions: PinBannerActions) -> AnyE
     } = actions;
     h_flex()
         .id("pin-banner")
+        .track_focus(&focus.tab_index(0).tab_stop(true))
         .debug_selector(|| PIN_BANNER_TAG.into())
         .group("pin-banner")
         .occlude()
@@ -143,6 +151,7 @@ pub fn render_pin_banner(data: PinBannerData, actions: PinBannerActions) -> AnyE
         .role(Role::Group)
         .aria_label(label)
         .on_press(move |_, window, cx| open(window, cx))
+        .tab_stop_with_ring_inside()
         .child(icon(IconName::Pin, 14., theme::accent_text()))
         .child(
             div()
@@ -194,19 +203,19 @@ pub fn render_pin_banner(data: PinBannerData, actions: PinBannerActions) -> AnyE
                     next,
                 ))
         })
-        .child(
+        .child(shown_when_reached(
+            "pin-unpin-area",
+            "pin-banner",
             icon_button(
                 "pin-unpin",
                 "conversation.pin.unpin_for_everyone",
                 IconName::X,
                 unpin,
             )
-            .opacity(0.)
-            .group_hover("pin-banner", |button| button.opacity(1.))
             .tooltip(|window, cx| {
                 Tooltip::new(tr("conversation.pin.unpin_for_everyone")).build(window, cx)
             }),
-        )
+        ))
         .into_any_element()
 }
 

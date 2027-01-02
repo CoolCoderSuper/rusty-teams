@@ -200,9 +200,9 @@ impl ConversationView {
             open: self.pin_action(view.clone(), |this, _, cx| this.open_shown_pin(cx)),
             previous: self.pin_action(view.clone(), |this, _, cx| this.step_pin(-1, cx)),
             next: self.pin_action(view.clone(), |this, _, cx| this.step_pin(1, cx)),
-            unpin: self.pin_action(view, |this, _, cx| this.unpin_shown_pin(cx)),
+            unpin: self.pin_action(view, Self::unpin_shown_pin),
         };
-        Some(render_pin_banner(data, actions))
+        Some(render_pin_banner(data, actions, self.pin_focus.clone()))
     }
 
     fn shown_pin_id(&self, cx: &App) -> Option<String> {
@@ -232,7 +232,7 @@ impl ConversationView {
         cx.notify();
     }
 
-    fn unpin_shown_pin(&mut self, cx: &mut Context<Self>) {
+    fn unpin_shown_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(conversation_id), Some(message_id)) =
             (self.pin_conversation_id(), self.shown_pin_id(cx))
         else {
@@ -241,6 +241,25 @@ impl ConversationView {
         self.app.update(cx, |state, cx| {
             state.set_pinned(&conversation_id, &message_id, false, cx)
         });
+        let pins = self.app.read(cx).pinned_messages(&conversation_id);
+        let is_banner_gone = pins.is_empty();
+        if is_banner_gone && self.pin_focus.contains_focused(window, cx) {
+            self.focus_messages(window, cx);
+        }
+    }
+
+    /// Somebody else can unpin the message, and a chat's own window has nothing that takes the
+    /// keyboard then.
+    pub(super) fn follow_lost_pin(
+        &mut self,
+        left: FocusOutEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let went_elsewhere = window.focused(cx) != left.blurred.upgrade();
+        if !went_elsewhere && !self.pin_focus.contains_focused(window, cx) {
+            self.focus_messages(window, cx);
+        }
     }
 
     pub(super) fn forward_message(&mut self, message_id: &str, cx: &mut Context<Self>) {

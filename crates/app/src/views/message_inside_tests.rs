@@ -250,7 +250,9 @@ fn the_tab_key_goes_past_what_the_messages_hold(cx: &mut TestAppContext) {
             let name = focused_name(&mut visual);
             let stop = visual.update(|window, _| window.focused_bounds());
             let is_in_messages = stop.is_some_and(|stop| messages.contains(&stop.center()));
-            let is_own_stop = [MESSAGES, "Jump to newest"].contains(&name.as_str());
+            let is_in_banner = name.starts_with("Pinned, ") || name == "Unpin for everyone";
+            let is_own_stop =
+                is_in_banner || [MESSAGES, "Jump to newest"].contains(&name.as_str());
             assert!(is_own_stop || !is_in_messages, "{name}");
         }
     }

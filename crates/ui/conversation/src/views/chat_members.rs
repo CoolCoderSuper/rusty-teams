@@ -1,6 +1,9 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use app_ui_kit::key_stops::StopScroll;
+use app_ui_kit::list_cursor::TabStop as _;
+use app_ui_kit::shown_when_reached::shown_when_reached;
 use app_ui_kit::spoken::{SpokenControl as _, counted, joined, read_heading};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -36,6 +39,8 @@ const OWN_ROW_HEIGHT: f32 = 43.;
 const AVATAR_SIZE: f32 = 32.;
 pub(super) const EDGE_PADDING: f32 = 12.;
 const ACTION_RADIUS: f32 = 6.;
+/// Room for the ring beside the name.
+const NAME_PADDING: f32 = 4.;
 const REMOVE_BUTTON: f32 = 24.;
 
 pub fn members_popover(
@@ -63,7 +68,7 @@ pub fn members_popover(
         )
         .open(open.get())
         .on_open_change(move |open, _, _| is_open.set(*open))
-        .content(move |_, _, cx| members_panel(&app, &chat_id, cx))
+        .content(move |_, window, cx| members_panel(&app, &chat_id, window, cx))
         .into_any_element()
 }
 
@@ -89,9 +94,12 @@ pub(super) fn list_heading(text: String) -> Div {
 fn members_panel(
     app: &Entity<AppState>,
     chat_id: &str,
+    window: &mut Window,
     cx: &mut Context<PopoverState>,
 ) -> AnyElement {
     let popover = cx.entity();
+    let scroll = window.use_keyed_state("chat-members-scroll", cx, |_, _| StopScroll::default());
+    let scroll = scroll.read(cx).clone();
     let state = app.read(cx);
     let Some(chat) = state.sidebar.chats.iter().find(|chat| chat.id == chat_id) else {
         return div().into_any_element();
@@ -119,17 +127,19 @@ fn members_panel(
             tr_with("members.agents_count", &[("count", &agents.to_string())]),
         )
     };
-    let list =
-        v_flex()
-            .id("chat-members-list")
-            .max_h(px(LIST_MAX_HEIGHT))
-            .overflow_y_scroll()
-            .py(px(4.))
-            .child(list_heading(heading))
-            .children(rows.iter().enumerate().map(|(index, row)| {
-                member_row(app, &popover, &state.directory, chat_id, index, row)
-            }))
-            .debug_selector(|| "chat-members-popup/list".into());
+    let people = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| member_row(app, &popover, &state.directory, chat_id, index, row));
+    let content = v_flex().child(list_heading(heading)).children(people);
+    let list = v_flex()
+        .id("chat-members-list")
+        .max_h(px(LIST_MAX_HEIGHT))
+        .overflow_y_scroll()
+        .track_scroll(&scroll.handle)
+        .py(px(4.))
+        .child(scroll.content(content).flex_none())
+        .debug_selector(|| "chat-members-popup/list".into());
     v_flex()
         .debug_selector(|| "chat-members-popup".into())
         .w(px(POPUP_WIDTH))
@@ -229,7 +239,7 @@ fn member_row(
         .h(px(row_height))
         .flex_none()
         .px(px(EDGE_PADDING))
-        .gap(px(8.))
+        .gap(px(8. - NAME_PADDING))
         .items_center()
         .hover(|element| element.bg(theme::popup_hover()))
         .child(
@@ -245,11 +255,15 @@ fn member_row(
                 .id(("chat-member-name", index))
                 .flex_1()
                 .min_w_0()
+                .px(px(NAME_PADDING))
                 .map(|column| match open_chat.clone() {
                     // Not the whole row: macOS leaves out what is inside a button.
                     Some(open) => column
                         .button_named(words)
-                        .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                        .rounded(px(ACTION_RADIUS))
+                        .tab_stop_with_ring_inside()
+                        .on_press(move |_, window, cx| {
+                            cx.stop_propagation();
                             open(window, cx)
                         }),
                     None => column.text_reading(words),
@@ -322,28 +336,29 @@ fn remove_button(
         confirm_remove(&app, &chat_id, &user_id, &name, is_agent, window, cx);
     });
     let pressed = remove.clone();
+    let button = Button::new(("chat-member-remove", index))
+        .icon(IconName::X)
+        .ghost()
+        .xsmall()
+        .size(px(REMOVE_BUTTON))
+        .tooltip(tr("members.remove_from_chat"))
+        .accessibility_label(tr_with("team_page.remove", &[("name", &row.name)]))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            remove(window, cx);
+        })
+        // The row can be scrolled away, with something else in its place.
+        .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+            pressed(window, cx)
+        });
     div()
         .size(px(REMOVE_BUTTON))
         .flex_none()
-        .opacity(0.)
-        .group_hover(group, |slot| slot.opacity(1.))
-        .child(
-            Button::new(("chat-member-remove", index))
-                .icon(IconName::X)
-                .ghost()
-                .xsmall()
-                .size(px(REMOVE_BUTTON))
-                .tooltip(tr("members.remove_from_chat"))
-                .accessibility_label(tr_with("team_page.remove", &[("name", &row.name)]))
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    remove(window, cx);
-                })
-                // The row can be scrolled away, with something else in its place.
-                .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
-                    pressed(window, cx)
-                }),
-        )
+        .child(shown_when_reached(
+            ("chat-member-remove-area", index),
+            group,
+            button,
+        ))
 }
 
 fn action_row(id: &'static str, icon_name: IconName, label: String) -> Stateful<Div> {
@@ -356,6 +371,7 @@ fn action_row(id: &'static str, icon_name: IconName, label: String) -> Stateful<
         .rounded(px(ACTION_RADIUS))
         .text_size(theme::text_body())
         .text_color(theme::text())
+        .tab_stop_with_ring_inside()
         .button_named(label.clone())
         .child(
             div()

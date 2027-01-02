@@ -2,6 +2,7 @@ use std::rc::Rc;
 
 use app_ui_kit::key_stops::with_stops_in_view;
 use app_ui_kit::list_cursor::TabStop as _;
+use app_ui_kit::shown_when_reached::shown_when_reached;
 use app_ui_kit::spoken::{SpokenControl as _, counted, joined};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -398,7 +399,6 @@ fn person_row(
     } else {
         row.label.map(str::to_owned)
     };
-    let (more_app, more_mri, more_name) = (app.clone(), row.mri.clone(), row.name.clone());
     let model = state.call.as_ref().map(|call| &call.model);
     let name = match model.filter(|_| row.own) {
         Some(model) => own_name(model, NAME_LIMIT),
@@ -460,43 +460,41 @@ fn person_row(
                 .size(px(MORE_SIZE))
                 .flex_none()
                 .when(has_menu, |slot| {
-                    slot.opacity(0.)
-                        .group_hover(group, |slot| slot.opacity(1.))
-                        .child(
-                            Button::new(SharedString::from(format!(
-                                "call-people-more-{section}-{}",
-                                row.mri
-                            )))
-                            .icon(IconName::Ellipsis)
-                            .ghost()
-                            .xsmall()
-                            .size(px(MORE_SIZE))
-                            .accessibility_label(more_for(&name))
-                            .tooltip(tr("calls.people.more"))
-                            .dropdown_menu_with_anchor(
-                                Anchor::TopRight,
-                                move |popup, _, cx| {
-                                    if own {
-                                        return popup.item(rename_item(&more_app));
-                                    }
-                                    let state = more_app.read(cx);
-                                    let Some(call) = state.call.as_ref() else {
-                                        return popup;
-                                    };
-                                    tile_menu(
-                                        popup,
-                                        &more_app,
-                                        &call.model,
-                                        &more_mri,
-                                        &more_name,
-                                        false,
-                                    )
-                                },
-                            ),
-                        )
+                    slot.child(person_menu(app, section, row, &name, group))
                 }),
         )
         .into_any_element()
+}
+
+/// The "..." of a person.
+fn person_menu(
+    app: &Entity<AppState>,
+    section: &'static str,
+    row: &PersonRow,
+    shown_name: &str,
+    group: SharedString,
+) -> impl IntoElement {
+    let (app, own) = (app.clone(), row.own);
+    let (mri, name) = (row.mri.clone(), row.name.clone());
+    let id = format!("call-people-more-{section}-{mri}");
+    let button = Button::new(SharedString::from(id.clone()))
+        .icon(IconName::Ellipsis)
+        .ghost()
+        .xsmall()
+        .size(px(MORE_SIZE))
+        .accessibility_label(more_for(shown_name))
+        .tooltip(tr("calls.people.more"))
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, cx| {
+            if own {
+                return popup.item(rename_item(&app));
+            }
+            let state = app.read(cx);
+            let Some(call) = state.call.as_ref() else {
+                return popup;
+            };
+            tile_menu(popup, &app, &call.model, &mri, &name, false)
+        });
+    shown_when_reached(SharedString::from(format!("{id}-area")), group, button)
 }
 
 fn lobby_section(
