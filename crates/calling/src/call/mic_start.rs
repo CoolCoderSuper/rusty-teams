@@ -253,13 +253,16 @@ impl MicStart {
     }
 
     /// `own_capture` says whether our own capture runs, and then whether it has a microphone.
-    fn step(&self, silent: bool, own_capture: Option<bool>) -> Step {
+    /// `only_muted` says that nothing but the mute keeps the user silent: like in Teams the
+    /// microphone then records already, so a Bluetooth headset changes its mode when the call starts
+    /// and not in the middle of it, at the first unmute.
+    fn step(&self, silent: bool, only_muted: bool, own_capture: Option<bool>) -> Step {
         match (&self.phase, own_capture) {
             // Muting ends the automatic retries.
             (Phase::Opening(_) | Phase::Opened(_), _) if silent && self.quiet => Step::Release,
             (Phase::Settled, _) | (_, Some(false)) => Step::Wait,
             (_, Some(true)) => Step::TakenOver,
-            (Phase::Opened(_), None) if !silent => Step::GoLive,
+            (Phase::Opened(_), None) if !silent || only_muted => Step::GoLive,
             // So the next unmute tries again.
             (Phase::Failed, None) if silent => Step::Release,
             (Phase::Released, None) if !silent => Step::Reopen,
@@ -371,7 +374,8 @@ pub(super) fn settle_microphone(
     if s.mic.retry_due(silent, own_capture, connected) {
         s.mic.retry(&s.input);
     }
-    match s.mic.step(silent, own_capture) {
+    let only_muted = s.muted && !held(s);
+    match s.mic.step(silent, only_muted, own_capture) {
         Step::Wait => {}
         Step::Release => {
             s.mic.phase = Phase::Released;
@@ -440,16 +444,20 @@ pub(super) fn settle_microphone(
     s.mic.report(silent, own_capture, connected, control);
 }
 
+fn remote_silent(s: &DriveState) -> bool {
+    s.remote_audio_inactive || (!s.is_meeting && s.remote_hold)
+}
+
+/// Whether something else than the mute keeps the sent audio silent.
+fn held(s: &DriveState) -> bool {
+    s.local_hold || remote_silent(s) || s.switch_held || s.hold_asked()
+}
+
 /// Brings the sent audio in line with mute and hold, and says whether it is silent. Commands that
 /// still wait and a hold the other side has not answered yet count too.
 pub(super) fn silence_sent_audio(s: &DriveState, live: &Live, control: &mut CallControl) -> bool {
-    let remote_silent = s.remote_audio_inactive || (!s.is_meeting && s.remote_hold);
-    let silent = s.muted
-        || s.local_hold
-        || remote_silent
-        || s.switch_held
-        || s.hold_asked()
-        || control.silence_waits(s.muted);
+    let remote_silent = remote_silent(s);
+    let silent = s.muted || held(s) || control.silence_waits(s.muted);
     silence_for_hold(
         silent,
         s.muted,
@@ -647,29 +655,45 @@ mod tests {
 
     #[test]
     fn the_microphone_goes_live_only_when_open_and_not_muted() {
-        assert_eq!(opening().step(false, None), Step::Wait);
-        assert_eq!(opening().step(true, None), Step::Wait);
-        assert_eq!(opened().step(false, None), Step::GoLive);
+        assert_eq!(opening().step(false, false, None), Step::Wait);
+        assert_eq!(opening().step(true, false, None), Step::Wait);
+        assert_eq!(opened().step(false, false, None), Step::GoLive);
     }
 
     #[test]
-    fn a_call_that_starts_muted_opens_nothing_until_the_first_unmute() {
+    fn a_muted_microphone_records_already_but_not_on_hold() {
+        assert_eq!(opening().step(true, true, None), Step::Wait);
+        assert_eq!(opened().step(true, true, None), Step::GoLive);
+        assert_eq!(opened().step(true, false, None), Step::Wait);
+    }
+
+    #[test]
+    fn a_microphone_that_fails_while_muted_waits_for_the_unmute() {
+        let mut mic = failed(Error::Audio("busy".into()));
+        assert_eq!(mic.step(true, true, None), Step::Release);
+        mic.phase = Phase::Released;
+        assert_eq!(mic.step(true, true, None), Step::Wait);
+        assert_eq!(mic.step(false, false, None), Step::Reopen);
+    }
+
+    #[test]
+    fn a_released_microphone_opens_only_at_the_next_unmute() {
         let mut mic = MicStart::released();
-        assert_eq!(mic.step(true, None), Step::Wait);
+        assert_eq!(mic.step(true, false, None), Step::Wait);
         mic.reopen(&DeviceChoice::SystemDefault);
         assert!(
             matches!(mic.phase, Phase::Released),
             "picking a device while muted opens nothing"
         );
-        assert_eq!(mic.step(false, None), Step::Reopen);
+        assert_eq!(mic.step(false, false, None), Step::Reopen);
         mic.open(&DeviceChoice::SystemDefault);
-        assert_eq!(mic.step(false, None), Step::Wait);
+        assert_eq!(mic.step(false, false, None), Step::Wait);
     }
 
     #[test]
     fn a_short_unmute_does_not_lose_the_opened_device() {
-        assert_eq!(opened().step(true, None), Step::Wait);
-        assert_eq!(opened().step(false, None), Step::GoLive);
+        assert_eq!(opened().step(true, false, None), Step::Wait);
+        assert_eq!(opened().step(false, false, None), Step::GoLive);
     }
 
     #[test]
@@ -679,10 +703,10 @@ mod tests {
             &Err(Error::Audio("access denied".into())),
             &Timeline::new(false),
         );
-        assert_eq!(mic.step(false, None), Step::Wait);
-        assert_eq!(mic.step(true, None), Step::Release);
+        assert_eq!(mic.step(false, false, None), Step::Wait);
+        assert_eq!(mic.step(true, false, None), Step::Release);
         mic.phase = Phase::Released;
-        assert_eq!(mic.step(false, None), Step::Reopen);
+        assert_eq!(mic.step(false, false, None), Step::Reopen);
     }
 
     #[test]
@@ -787,10 +811,10 @@ mod tests {
     fn muting_ends_a_running_retry() {
         let mut mic = failed(Error::Audio("busy".into()));
         mic.retry(&DeviceChoice::SystemDefault);
-        assert_eq!(mic.step(true, None), Step::Release);
+        assert_eq!(mic.step(true, false, None), Step::Release);
         mic.note_opened(&Ok(Duration::ZERO), &Timeline::new(false));
-        assert_eq!(mic.step(true, None), Step::Release);
-        assert_eq!(mic.step(false, None), Step::GoLive);
+        assert_eq!(mic.step(true, false, None), Step::Release);
+        assert_eq!(mic.step(false, false, None), Step::GoLive);
     }
 
     #[tokio::test]
@@ -823,7 +847,7 @@ mod tests {
         );
         answer.send(()).unwrap();
         assert!(is_closed.recv_timeout(Duration::from_secs(5)).is_ok());
-        assert_eq!(mic.step(false, None), Step::Wait);
+        assert_eq!(mic.step(false, false, None), Step::Wait);
     }
 
     #[test]
@@ -837,10 +861,13 @@ mod tests {
 
     #[test]
     fn our_own_capture_replaces_the_pending_start_only_with_a_microphone() {
-        assert_eq!(opening().step(false, Some(true)), Step::TakenOver);
-        assert_eq!(opened().step(true, Some(true)), Step::TakenOver);
-        assert_eq!(opened().step(false, Some(false)), Step::Wait);
-        assert_eq!(MicStart::settled().step(false, Some(true)), Step::Wait);
+        assert_eq!(opening().step(false, false, Some(true)), Step::TakenOver);
+        assert_eq!(opened().step(true, false, Some(true)), Step::TakenOver);
+        assert_eq!(opened().step(false, false, Some(false)), Step::Wait);
+        assert_eq!(
+            MicStart::settled().step(false, false, Some(true)),
+            Step::Wait
+        );
     }
 
     #[test]
@@ -848,7 +875,7 @@ mod tests {
         let mut mic = opening();
         mic.cancel();
         mic.note_opened(&Ok(Duration::ZERO), &Timeline::new(false));
-        assert_eq!(mic.step(false, None), Step::Wait);
+        assert_eq!(mic.step(false, false, None), Step::Wait);
         assert!(!mic.pending());
     }
 
@@ -856,7 +883,7 @@ mod tests {
     fn a_device_change_while_opening_waits_for_the_new_device() {
         let mut mic = opened();
         mic.reopen(&DeviceChoice::SystemDefault);
-        assert_eq!(mic.step(false, None), Step::Wait);
+        assert_eq!(mic.step(false, false, None), Step::Wait);
         let mut live = MicStart::settled();
         live.reopen(&DeviceChoice::SystemDefault);
         assert!(!live.pending(), "a running microphone is not reopened here");

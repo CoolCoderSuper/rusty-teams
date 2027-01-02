@@ -436,11 +436,12 @@ pub(super) async fn prepare(
         timeline.record("Trouter connected", "callback socket ready");
     }
 
-    // The user has accepted or placed the call by now. Nothing below waits for this. A meeting
-    // starts muted, so it opens no microphone unless the user already asked to be heard.
-    let starts_muted = spec.as_ref().is_some_and(CallSpec::is_meeting) && !control.unmute_waits();
-    let warm_microphone = (options.audio == AudioMode::Platform && !starts_muted)
-        .then(|| WarmMicrophone::start(&options.input));
+    // Nothing below waits for this. On the join screen of a prepared meeting the user has not
+    // clicked yet, so it opens after the click.
+    let user_is_in = control.clicked.is_none();
+    let warm_microphone =
+        (options.audio == AudioMode::Platform && user_is_in && !control.audio_off_waits())
+            .then(|| WarmMicrophone::start(&options.input));
 
     let thread_id = if matches!(spec, Some(CallSpec::Echo)) {
         let thread_id = on_heap(|| {
@@ -909,7 +910,7 @@ pub(super) async fn prepare(
             control,
             timeline,
         )?;
-        if mic.pending() && control.unmute_waits() {
+        if mic.pending() && !control.audio_off_waits() {
             mic = MicStart::opening(WarmMicrophone::start(&options.input));
         }
         if let Some(audio) = live.audio.as_ref() {

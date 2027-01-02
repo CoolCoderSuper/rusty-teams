@@ -518,6 +518,13 @@ impl CallControl {
             .next_back()
     }
 
+    /// Whether the user joined without audio and the call loop has not seen it yet.
+    pub fn audio_off_waits(&mut self) -> bool {
+        self.take_waiting();
+        let mut waiting = self.deferred.iter().chain(&self.seen);
+        waiting.any(|queued| matches!(queued.command, CallCommand::DisableAudio))
+    }
+
     /// Whether the commands that wait for the call loop unmute a call that starts muted.
     pub fn unmute_waits(&mut self) -> bool {
         self.take_waiting();
@@ -875,9 +882,9 @@ mod tests {
             .send(CallCommand::Mute(crate::mute::MuteCommand::Mute));
         assert!(!control.unmute_waits(), "muted again before the call loop");
         let _ = handle.commands.send(unmute());
-        assert!(control.unmute_waits());
+        assert!(control.unmute_waits() && !control.audio_off_waits());
         control.defer(CallCommand::DisableAudio);
-        assert!(!control.unmute_waits());
+        assert!(!control.unmute_waits() && control.audio_off_waits());
     }
 
     #[tokio::test]
