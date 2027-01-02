@@ -1,5 +1,7 @@
 //! The sections only a channel has in its details pane: people, description, options and updates.
 
+use app_ui_kit::key_stops::{StopArea, key_stop};
+use app_ui_kit::spoken::{joined, read_text};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::DropdownMenu as _;
@@ -7,9 +9,11 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use state::channel_about::ChannelUpdate;
 
 use super::ConversationView;
-use super::channel_details::section_title;
+use super::channel_details::{section, see_all_button};
+use super::channel_details_lists::{DetailsList, DetailsRows};
 use crate::channel_menu::ChannelMenuItem;
 use crate::chat_members::MemberRow;
 use crate::data::Directory;
@@ -21,7 +25,7 @@ use crate::theme;
 use crate::views::avatar::person_avatar;
 use crate::views::channel_admin_dialogs::open_edit_channel_dialog;
 use crate::views::channel_menu::notification_levels;
-use crate::views::profile_card::opens_profile;
+use crate::views::profile_card::opens_profile_by_name;
 
 pub const CHANNEL_DETAILS_DESCRIPTION_TAG: &str = "shell/islands/main/channel-details/description";
 pub const CHANNEL_DETAILS_OPTIONS_TAG: &str = "shell/islands/main/channel-details/options";
@@ -33,16 +37,38 @@ pub(super) const SHOWN_FACES: usize = 6;
 const READ_UPDATES: usize = 30;
 const COLLAPSED_UPDATES: usize = 3;
 
-fn section(tag: &'static str, title: String) -> Div {
-    v_flex()
-        .w_full()
-        .gap(px(4.))
-        .debug_selector(move || tag.into())
-        .child(section_title(title))
-}
-
 fn option_button(id: &'static str, icon: IconName, label: String) -> Button {
     Button::new(id).ghost().icon(icon).label(label)
+}
+
+fn update_key(update: &ChannelUpdate) -> SharedString {
+    update.message_id.clone().into()
+}
+
+fn update_row(index: usize, update: &ChannelUpdate, has_keyboard: bool) -> Stateful<Div> {
+    let today = chrono::Local::now().date_naive();
+    let zone = app_base::format::Zone::Local;
+    let time = format::list_time_label(update.created_at, today, zone);
+    v_flex()
+        .id(("channel-details-update", index))
+        .role(Role::ListItem)
+        .aria_label(joined([update.text.clone(), time.clone()]))
+        .when(has_keyboard, |row| row.aria_active_descendant())
+        .w_full()
+        .px(px(8.))
+        .py(px(4.))
+        .child(
+            div()
+                .text_size(theme::text_label())
+                .text_color(theme::text())
+                .child(update.text.clone()),
+        )
+        .child(
+            div()
+                .text_size(theme::text_small())
+                .text_color(theme::text_muted())
+                .child(time),
+        )
 }
 
 impl ConversationView {
@@ -80,30 +106,25 @@ impl ConversationView {
                         }),
                 )
             })
-            .children(
-                people
-                    .iter()
-                    .take(SHOWN_FACES)
-                    .enumerate()
-                    .map(|(index, person)| {
+            .child(
+                h_flex()
+                    .relative()
+                    .gap(px(6.))
+                    .children(people.iter().enumerate().map(|(index, person)| {
                         let name = SharedString::from(person.name.clone());
                         let user_id = person.user_id.as_deref();
-                        opens_profile(
-                            div()
-                                .id(("channel-details-face", index))
-                                .flex_none()
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(name.clone()).build(window, cx)
-                                }),
-                            user_id,
-                        )
-                        .child(person_avatar(
-                            directory,
-                            user_id,
-                            &person.name,
-                            PERSON_SIZE,
-                        ))
-                    }),
+                        let picture = person_avatar(directory, user_id, &person.name, PERSON_SIZE);
+                        let face = div()
+                            .id(("channel-details-face", index))
+                            .flex_none()
+                            .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+                            .child(picture);
+                        match user_id {
+                            Some(_) => key_stop(opens_profile_by_name(face, &person.name, user_id)),
+                            None => face,
+                        }
+                    }))
+                    .child(StopArea::default().ring()),
             )
     }
 
@@ -134,11 +155,10 @@ impl ConversationView {
             )
             .when(!text.is_empty(), |section| {
                 section.child(
-                    div()
+                    read_text("channel-details-description-text", text)
                         .w_full()
                         .text_size(theme::text_label())
-                        .text_color(theme::text())
-                        .child(text),
+                        .text_color(theme::text()),
                 )
             })
             .children(edit),
@@ -183,55 +203,49 @@ impl ConversationView {
     }
 
     pub(super) fn channel_updates_section(
-        &self,
+        &mut self,
         channel_id: &str,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Option<Div> {
         let updates = self.app.read(cx).channel_updates(channel_id, READ_UPDATES);
         if updates.is_empty() {
             return None;
         }
-        let shown = if self.details_updates_expanded {
-            updates.len()
-        } else {
-            COLLAPSED_UPDATES
+        let shown = match self.details_updates_expanded {
+            true => updates.len(),
+            false => updates.len().min(COLLAPSED_UPDATES),
         };
-        let today = chrono::Local::now().date_naive();
-        let more = updates.len() > shown;
+        let rows: DetailsRows = updates[..shown]
+            .iter()
+            .map(|update| (update_key(update), None))
+            .collect();
+        let marks = self
+            .details_lists
+            .marks(DetailsList::Updates, &rows, window);
+        let drawn = (updates.iter().zip(&rows).enumerate())
+            .map(|(index, (update, (key, _)))| {
+                update_row(index, update, marks.is_on(key)).into_any_element()
+            })
+            .collect();
+        let title = tr("conversation.details.updates");
+        let list = self.details_list(DetailsList::Updates, title.clone(), rows, &marks, drawn, cx);
+        let see_all = updates.get(shown).map(|next| {
+            let next = update_key(next);
+            let words = joined([tr("conversation.details.see_all"), title.clone()]);
+            see_all_button("channel-details-see-all-updates", words).on_click(cx.listener(
+                move |this, press, window, cx| {
+                    this.details_updates_expanded = true;
+                    let next = Some(next.clone());
+                    this.go_on_in_details(DetailsList::Updates, next, press, window, cx);
+                    cx.notify();
+                },
+            ))
+        });
         Some(
-            section(
-                CHANNEL_DETAILS_UPDATES_TAG,
-                tr("conversation.details.updates"),
-            )
-            .children(updates.into_iter().take(shown).map(|update| {
-                let zone = app_base::format::Zone::Local;
-                v_flex()
-                    .w_full()
-                    .py(px(4.))
-                    .child(
-                        div()
-                            .text_size(theme::text_label())
-                            .text_color(theme::text())
-                            .child(update.text),
-                    )
-                    .child(
-                        div()
-                            .text_size(theme::text_small())
-                            .text_color(theme::text_muted())
-                            .child(format::list_time_label(update.created_at, today, zone)),
-                    )
-            }))
-            .when(more, |section| {
-                section.child(
-                    Button::new("channel-details-see-all-updates")
-                        .ghost()
-                        .label(tr("conversation.details.see_all"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.details_updates_expanded = true;
-                            cx.notify();
-                        })),
-                )
-            }),
+            section(CHANNEL_DETAILS_UPDATES_TAG, title)
+                .child(list)
+                .children(see_all),
         )
     }
 

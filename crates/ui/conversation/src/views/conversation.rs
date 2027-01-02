@@ -40,6 +40,8 @@ pub use channel_details::{
     CHANNEL_DETAILS_BUTTON, CHANNEL_DETAILS_PEOPLE_TAG, CHANNEL_DETAILS_PINNED_TAG,
     CHANNEL_DETAILS_SHARED_TAG, CHANNEL_DETAILS_TAG,
 };
+mod channel_details_lists;
+use channel_details_lists::DetailsLists;
 pub mod chat_header_actions;
 mod copilot;
 mod cross_post_delete;
@@ -510,7 +512,7 @@ pub struct ConversationView {
     pinned_posts_expanded: bool,
     details_people_expanded: bool,
     details_updates_expanded: bool,
-    channel_details_scroll: ScrollHandle,
+    details_lists: DetailsLists,
     scroller_watch: Option<(EntityId, Subscription)>,
     pin_previews: HashMap<String, pins::PinPreview>,
     pin_fetches: HashSet<String>,
@@ -1566,7 +1568,7 @@ impl ConversationView {
             pinned_posts_expanded: false,
             details_people_expanded: false,
             details_updates_expanded: false,
-            channel_details_scroll: ScrollHandle::new(),
+            details_lists: DetailsLists::new(cx),
             scroller_watch: None,
             pin_previews: HashMap::new(),
             pin_fetches: HashSet::new(),

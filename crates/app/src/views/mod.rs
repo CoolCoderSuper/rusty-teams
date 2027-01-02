@@ -30,6 +30,8 @@ mod captions_settings_tests;
 #[cfg(test)]
 mod channel_archive_tests;
 #[cfg(test)]
+mod channel_details_key_tests;
+#[cfg(test)]
 mod channel_email_tests;
 #[cfg(test)]
 mod channel_moderators_tests;

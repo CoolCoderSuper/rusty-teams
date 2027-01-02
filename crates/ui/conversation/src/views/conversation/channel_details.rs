@@ -1,5 +1,5 @@
 use app_ui_kit::render::elements::emoji_text;
-use app_ui_kit::spoken::{SpokenControl as _, joined};
+use app_ui_kit::spoken::{SpokenControl as _, joined, read_heading};
 use chrono::{Local, Offset, Utc};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -11,6 +11,7 @@ use store::MessageRecord;
 use teams_core::FileKind;
 
 use super::channel_about::SHOWN_FACES;
+use super::channel_details_lists::{DetailsList, DetailsPress, DetailsRows, takes_keyboard_from};
 use super::thread_pane::MIN_TIMELINE_WIDTH;
 use super::{ChannelPane, ConversationView};
 use crate::app_state::Selection;
@@ -23,7 +24,7 @@ use crate::rows::reply_excerpt;
 use crate::theme;
 use crate::views::avatar::{person_avatar, with_presence};
 use crate::views::file_badge::file_badge;
-use crate::views::profile_card::opens_profile;
+use crate::views::profile_card::opens_profile_by_name;
 use crate::views::scroll_edge::with_top_edge;
 
 pub const CHANNEL_DETAILS_TAG: &str = "shell/islands/main/channel-details";
@@ -129,7 +130,7 @@ impl ConversationView {
         }
     }
 
-    fn details_conversation_id(&self) -> Option<String> {
+    pub(super) fn details_conversation_id(&self) -> Option<String> {
         match &self.current.as_ref()?.selection {
             Selection::Channel(channel_id) => Some(channel_id.clone()),
             Selection::Chat(chat_id) if !self.draft_active && !self.pinned => Some(chat_id.clone()),
@@ -194,7 +195,10 @@ impl ConversationView {
         )
     }
 
-    pub fn toggle_details_pane(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_details_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.details_lists.has_focus(window) {
+            self.focus_page(window, cx);
+        }
         if self.details_conversation_id().is_some() {
             self.toggle_details(cx);
         }
@@ -202,9 +206,7 @@ impl ConversationView {
 
     pub(super) fn toggle_details(&mut self, cx: &mut Context<Self>) {
         self.channel_details_open = !self.channel_details_open;
-        self.pinned_posts_expanded = false;
-        self.details_people_expanded = false;
-        self.details_updates_expanded = false;
+        self.fold_details();
         if self.channel_details_open {
             self.close_thread_pane(None, cx);
             self.find_panel = None;
@@ -215,194 +217,40 @@ impl ConversationView {
         cx.notify();
     }
 
+    /// The lists of the pane as they are when it opens.
+    pub(super) fn fold_details(&mut self) {
+        self.pinned_posts_expanded = false;
+        self.details_people_expanded = false;
+        self.details_updates_expanded = false;
+        self.details_lists.reset();
+    }
+
+    fn close_details(&mut self, cx: &mut Context<Self>) {
+        self.channel_details_open = false;
+        self.fold_details();
+        cx.notify();
+    }
+
     pub(super) fn render_channel_details(
-        &self,
+        &mut self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !self.channel_details_open {
             return None;
         }
-        let channel_id = self.details_conversation_id()?;
-        let (_, close_label) = self.details_labels();
-        let is_chat = self.details_channel_id().is_none();
-        let state = self.app.read(cx);
-        let ids: Vec<String> = state
-            .pinned_messages(&channel_id)
-            .iter()
-            .map(|pin| pin.message_id.clone())
-            .collect();
-        let records = state
-            .store
-            .messages_by_id(&channel_id, &ids)
-            .unwrap_or_default();
-        let items: Vec<PinnedPostItem> = ids
-            .iter()
-            .map(|id| pinned_post_item(id, records.get(id)))
-            .collect();
-        let expanded = self.pinned_posts_expanded;
-        let shown = shown_pin_count(items.len(), expanded);
-        let has_more = items.len() > shown;
-        let title = if is_chat {
-            tr("conversation.details.in_this_chat")
-        } else {
-            self.current
-                .as_ref()
-                .map(|current| current.title.clone())
-                .unwrap_or_default()
-        };
-        let directory = &state.directory;
-        let mut body = v_flex()
-            .w_full()
-            .px(px(PANE_PADDING))
-            .pb(px(PANE_PADDING))
-            .gap(px(4.));
-        let people = if expanded {
-            Vec::new()
-        } else if let Some(about) = state.channel_about(&channel_id).filter(|_| !is_chat) {
-            about.people.clone()
-        } else {
-            state
-                .sidebar
-                .chats
-                .iter()
-                .find(|chat| chat.id == channel_id)
-                .map(|chat| member_rows(chat, directory.me.as_ref()))
-                .unwrap_or_default()
-        };
-        // The other side of a chat with a bot counts as a person, as in the header.
-        let one_on_one =
-            (state.sidebar.chats.iter()).any(|chat| chat.id == channel_id && is_one_on_one(chat));
-        let mut wanted_people: Vec<String> = Vec::new();
-        if !people.is_empty() {
-            let faces = !is_chat && !self.details_people_expanded;
-            let shown_people = if faces {
-                people.len().min(SHOWN_FACES)
-            } else {
-                shown_people_count(people.len(), self.details_people_expanded)
-            };
-            // Status and photos of the listed people, asked for once the pane is drawn.
-            wanted_people = people
-                .iter()
-                .take(shown_people)
-                .filter_map(|person| person.user_id.clone())
-                .collect();
-            let mut section = v_flex()
-                .w_full()
-                .gap(px(4.))
-                .debug_selector(|| CHANNEL_DETAILS_PEOPLE_TAG.into())
-                .child(section_title(people_title(&people, one_on_one)));
-            if faces {
-                section = section.child(self.channel_faces(&channel_id, &people, directory, cx));
-            } else {
-                for (index, person) in people.iter().take(shown_people).enumerate() {
-                    section = section.child(self.person_row(index, person, directory));
-                }
-            }
-            if faces || people.len() > shown_people {
-                section = section.child(
-                    Button::new("channel-details-see-all-people")
-                        .ghost()
-                        .label(tr("conversation.details.see_all"))
-                        .tooltip(tr(if is_chat {
-                            "conversation.details.see_all_people"
-                        } else {
-                            "conversation.details.see_all_channel_people"
-                        }))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.details_people_expanded = true;
-                            cx.notify();
-                        })),
-                );
-            }
-            body = body.child(section);
-        }
-        let about_channel = !is_chat && !expanded;
-        if about_channel {
-            body = body.children(self.channel_description_section(&channel_id, cx));
-        }
-        if !items.is_empty() {
-            let mut section = v_flex()
-                .w_full()
-                .gap(px(4.))
-                .debug_selector(|| CHANNEL_DETAILS_PINNED_TAG.into());
-            if !expanded {
-                section = section.child(section_title(tr("conversation.details.pinned")));
-            }
-            for item in items.iter().take(shown) {
-                section = section.child(self.pinned_post_row(&channel_id, item, directory, cx));
-            }
-            if has_more {
-                section = section.child(
-                    Button::new("channel-details-see-all-pins")
-                        .ghost()
-                        .label(tr("conversation.details.see_all"))
-                        .tooltip(tr("conversation.details.see_all_pinned"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.pinned_posts_expanded = true;
-                            cx.notify();
-                        })),
-                );
-            }
-            body = body.child(section);
-        }
-        if about_channel {
-            body = body
-                .child(self.channel_options_section(&channel_id, cx))
-                .children(self.channel_updates_section(&channel_id, cx));
-        }
-        let (shared_rows, more_shared) = shared_file_rows(self.initial_shared_items(cx));
-        if !expanded && !shared_rows.is_empty() {
-            let mut section = v_flex()
-                .w_full()
-                .gap(px(4.))
-                .debug_selector(|| CHANNEL_DETAILS_SHARED_TAG.into())
-                .child(section_title(tr("conversation.tab.shared")));
-            for row in &shared_rows {
-                section = section.child(self.shared_file_row(&channel_id, row, cx));
-            }
-            if more_shared {
-                section = section.child(
-                    Button::new("channel-details-see-all-shared")
-                        .ghost()
-                        .label(tr("conversation.details.see_all"))
-                        .tooltip(tr("conversation.details.see_all_shared"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.select_pane(ChannelPane::Shared, cx);
-                        })),
-                );
-            }
-            body = body.child(section);
-        }
-        if !wanted_people.is_empty() {
-            let app = self.app.clone();
-            cx.defer(move |cx| {
-                app.update(cx, |state, cx| {
-                    state.request_avatars(wanted_people.clone(), cx);
-                    state.request_presence(wanted_people, cx);
-                });
-            });
-        }
+        let conversation_id = self.details_conversation_id()?;
         let overlays = self.header_width(window, cx) < PANE_WIDTH + MIN_TIMELINE_WIDTH;
-        let header = if expanded {
-            h_flex()
-                .gap(px(8.))
-                .child(
-                    Button::new("channel-details-back")
-                        .icon(IconName::ChevronLeft)
-                        .ghost()
-                        .size(px(BUTTON_SIZE))
-                        .rounded(px(8.))
-                        .tooltip(tr("conversation.details.back"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.pinned_posts_expanded = false;
-                            cx.notify();
-                        })),
-                )
-                .child(header_title(tr("conversation.details.pinned")))
-        } else {
-            h_flex().child(header_title(title))
-        };
+        let name = self.details_title();
+        let header = self.details_header(cx);
+        let body = self.details_body(&conversation_id, window, cx);
+        let body = div()
+            .id("channel-details-body")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .track_scroll(&self.details_lists.scroll.handle)
+            .child(self.details_lists.scroll.content(body));
         Some(
             h_flex()
                 .h_full()
@@ -418,42 +266,16 @@ impl ConversationView {
                 .child(div().w(px(1.)).h_full().flex_none().bg(theme::border()))
                 .child(
                     v_flex()
+                        .id("channel-details")
                         .debug_selector(|| CHANNEL_DETAILS_TAG.into())
+                        .group_named(name)
                         .w(px(PANE_WIDTH))
                         .h_full()
                         .bg(theme::surface())
-                        .child(
-                            h_flex()
-                                .h(px(HEADER_HEIGHT))
-                                .flex_none()
-                                .px(px(PANE_PADDING))
-                                .items_center()
-                                .justify_between()
-                                .child(header.flex_1().min_w_0().items_center())
-                                .child(
-                                    Button::new("channel-details-close")
-                                        .icon(IconName::X)
-                                        .ghost()
-                                        .size(px(BUTTON_SIZE))
-                                        .rounded(px(8.))
-                                        .tooltip(close_label)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.channel_details_open = false;
-                                            this.pinned_posts_expanded = false;
-                                            this.details_people_expanded = false;
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
+                        .child(header)
                         .child(with_top_edge(
-                            div()
-                                .id("channel-details-body")
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scrollbar()
-                                .track_scroll(&self.channel_details_scroll)
-                                .child(body),
-                            &self.channel_details_scroll,
+                            body,
+                            &self.details_lists.scroll.handle,
                             CHANNEL_DETAILS_SCROLL_DIVIDER,
                         )),
                 )
@@ -461,193 +283,491 @@ impl ConversationView {
         )
     }
 
+    fn details_title(&self) -> String {
+        if self.pinned_posts_expanded {
+            return tr("conversation.details.pinned");
+        }
+        if self.details_channel_id().is_none() {
+            return tr("conversation.details.in_this_chat");
+        }
+        (self.current.as_ref()).map_or_else(String::new, |current| current.title.clone())
+    }
+
+    fn details_header(&self, cx: &Context<Self>) -> Div {
+        let (_, close_label) = self.details_labels();
+        let back = self.pinned_posts_expanded.then(|| {
+            header_button("channel-details-back", IconName::ChevronLeft)
+                .tooltip(tr("conversation.details.back"))
+                .on_click(cx.listener(|this, press, window, cx| {
+                    this.pinned_posts_expanded = false;
+                    this.go_on_in_details(DetailsList::Pinned, None, press, window, cx);
+                    cx.notify();
+                }))
+        });
+        h_flex()
+            .h(px(HEADER_HEIGHT))
+            .flex_none()
+            .px(px(PANE_PADDING))
+            .items_center()
+            .justify_between()
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .items_center()
+                    .children(back)
+                    .child(header_title(self.details_title())),
+            )
+            .child(
+                header_button("channel-details-close", IconName::X)
+                    .tooltip(close_label)
+                    .on_click(cx.listener(|this, press, window, cx| {
+                        if takes_keyboard_from(press, window) {
+                            this.focus_page(window, cx);
+                        }
+                        this.close_details(cx);
+                    })),
+            )
+    }
+
+    fn details_body(
+        &mut self,
+        conversation_id: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let body = v_flex()
+            .w_full()
+            .px(px(PANE_PADDING))
+            .pb(px(PANE_PADDING))
+            .gap(px(4.));
+        if self.pinned_posts_expanded {
+            return body.children(self.pinned_section(conversation_id, window, cx));
+        }
+        let is_channel = self.details_channel_id().is_some();
+        let people = self.people_section(conversation_id, window, cx);
+        let description = is_channel
+            .then(|| self.channel_description_section(conversation_id, cx))
+            .flatten();
+        let pinned = self.pinned_section(conversation_id, window, cx);
+        let options = is_channel.then(|| self.channel_options_section(conversation_id, cx));
+        let updates = is_channel
+            .then(|| self.channel_updates_section(conversation_id, window, cx))
+            .flatten();
+        body.children(people)
+            .children(description)
+            .children(pinned)
+            .children(options)
+            .children(updates)
+            .children(self.shared_section(conversation_id, window, cx))
+    }
+
+    fn details_people(&self, conversation_id: &str, cx: &App) -> Vec<MemberRow> {
+        let state = self.app.read(cx);
+        let is_channel = self.details_channel_id().is_some();
+        if let Some(about) = state.channel_about(conversation_id).filter(|_| is_channel) {
+            return about.people.clone();
+        }
+        let mut chats = state.sidebar.chats.iter();
+        chats
+            .find(|chat| chat.id == conversation_id)
+            .map(|chat| member_rows(chat, state.directory.me.as_ref()))
+            .unwrap_or_default()
+    }
+
+    fn people_section(
+        &mut self,
+        conversation_id: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let people = self.details_people(conversation_id, cx);
+        if people.is_empty() {
+            return None;
+        }
+        let mut chats = self.app.read(cx).sidebar.chats.iter();
+        // The other side of a chat with a bot counts as a person, as in the header.
+        let one_on_one = chats.any(|chat| chat.id == conversation_id && is_one_on_one(chat));
+        let title = people_title(&people, one_on_one);
+        let is_chat = self.details_channel_id().is_none();
+        let faces = !is_chat && !self.details_people_expanded;
+        let shown_count = match faces {
+            true => people.len().min(SHOWN_FACES),
+            false => shown_people_count(people.len(), self.details_people_expanded),
+        };
+        let shown = &people[..shown_count];
+        self.request_people(shown, cx);
+        let drawn = match faces {
+            true => self
+                .channel_faces(conversation_id, shown, &self.app.read(cx).directory, cx)
+                .into_any_element(),
+            false => self
+                .people_list(title.clone(), shown, window, cx)
+                .into_any_element(),
+        };
+        let has_more = faces || people.len() > shown_count;
+        let see_all = has_more.then(|| {
+            // The faces give way to the whole list.
+            let next = if faces { 0 } else { shown_count };
+            let next = people.get(next).map(|person| person_key(next, person));
+            let words = tr(match is_chat {
+                true => "conversation.details.see_all_people",
+                false => "conversation.details.see_all_channel_people",
+            });
+            see_all_button("channel-details-see-all-people", words.clone())
+                .tooltip(words)
+                .on_click(cx.listener(move |this, press, window, cx| {
+                    this.details_people_expanded = true;
+                    this.go_on_in_details(DetailsList::People, next.clone(), press, window, cx);
+                    cx.notify();
+                }))
+        });
+        Some(
+            section(CHANNEL_DETAILS_PEOPLE_TAG, title)
+                .child(drawn)
+                .children(see_all),
+        )
+    }
+
+    /// Status and photos of the listed people, asked for once the pane is drawn.
+    fn request_people(&self, people: &[MemberRow], cx: &mut Context<Self>) {
+        let ids: Vec<String> = (people.iter())
+            .filter_map(|person| person.user_id.clone())
+            .collect();
+        let app = self.app.clone();
+        cx.defer(move |cx| {
+            app.update(cx, |state, cx| {
+                state.request_avatars(ids.clone(), cx);
+                state.request_presence(ids, cx);
+            });
+        });
+    }
+
+    fn people_list(
+        &mut self,
+        title: String,
+        people: &[MemberRow],
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let directory = &self.app.read(cx).directory;
+        let keyed = people.iter().enumerate();
+        let rows: DetailsRows = keyed
+            .map(|(index, person)| (person_key(index, person), person_press(person)))
+            .collect();
+        let marks = self.details_lists.marks(DetailsList::People, &rows, window);
+        let drawn = people.iter().zip(&rows).enumerate();
+        let drawn = drawn
+            .map(|(index, (person, (key, press)))| {
+                self.person_row(
+                    index,
+                    person,
+                    press.clone(),
+                    marks.is_on(key),
+                    directory,
+                    cx,
+                )
+            })
+            .collect();
+        self.details_list(DetailsList::People, title, rows, &marks, drawn, cx)
+    }
+
+    fn pinned_section(
+        &mut self,
+        conversation_id: &str,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let items = self.pinned_items(conversation_id, cx);
+        if items.is_empty() {
+            return None;
+        }
+        let expanded = self.pinned_posts_expanded;
+        let shown = shown_pin_count(items.len(), expanded);
+        let rows: DetailsRows = (items.iter().take(shown))
+            .map(|item| {
+                let press = DetailsPress::Message {
+                    conversation_id: conversation_id.to_owned(),
+                    message_id: item.message_id.clone(),
+                };
+                (item.message_id.clone().into(), Some(press))
+            })
+            .collect();
+        let marks = self.details_lists.marks(DetailsList::Pinned, &rows, window);
+        let directory = &self.app.read(cx).directory;
+        let drawn = (items.iter().zip(&rows))
+            .map(|(item, (key, press))| {
+                self.pinned_post_row(item, press.clone(), marks.is_on(key), directory, cx)
+            })
+            .collect();
+        let title = tr("conversation.details.pinned");
+        let list = self.details_list(DetailsList::Pinned, title.clone(), rows, &marks, drawn, cx);
+        let see_all = items.get(shown).map(|next| {
+            let next = SharedString::from(next.message_id.clone());
+            let words = tr("conversation.details.see_all_pinned");
+            see_all_button("channel-details-see-all-pins", words.clone())
+                .tooltip(words)
+                .on_click(cx.listener(move |this, press, window, cx| {
+                    this.pinned_posts_expanded = true;
+                    let next = Some(next.clone());
+                    this.go_on_in_details(DetailsList::Pinned, next, press, window, cx);
+                    cx.notify();
+                }))
+        });
+        Some(
+            v_flex()
+                .w_full()
+                .gap(px(4.))
+                .debug_selector(|| CHANNEL_DETAILS_PINNED_TAG.into())
+                // The header has the title of the whole list.
+                .when(!expanded, |section| {
+                    section.child(section_title(CHANNEL_DETAILS_PINNED_TAG, title))
+                })
+                .child(list)
+                .children(see_all),
+        )
+    }
+
+    fn pinned_items(&self, conversation_id: &str, cx: &App) -> Vec<PinnedPostItem> {
+        let state = self.app.read(cx);
+        let pins = state.pinned_messages(conversation_id).iter();
+        let ids: Vec<String> = pins.map(|pin| pin.message_id.clone()).collect();
+        let records = state
+            .store
+            .messages_by_id(conversation_id, &ids)
+            .unwrap_or_default();
+        ids.iter()
+            .map(|id| pinned_post_item(id, records.get(id)))
+            .collect()
+    }
+
+    fn shared_section(
+        &mut self,
+        conversation_id: &str,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let (files, has_more) = shared_file_rows(self.initial_shared_items(cx));
+        if files.is_empty() {
+            return None;
+        }
+        let generation = self.initial_shared_generation();
+        let rows: DetailsRows = (files.iter().enumerate())
+            .map(|(index, file)| {
+                let newer = &files[..index];
+                let press = DetailsPress::File {
+                    conversation_id: conversation_id.to_owned(),
+                    message_id: file.message_id.clone(),
+                    generation,
+                };
+                (file_key(file, newer), Some(press))
+            })
+            .collect();
+        let marks = self.details_lists.marks(DetailsList::Files, &rows, window);
+        let drawn = (files.iter().zip(&rows))
+            .map(|(file, (key, press))| {
+                self.shared_file_row(file, key, press.clone(), marks.is_on(key), cx)
+            })
+            .collect();
+        let title = tr("conversation.tab.shared");
+        let list = self.details_list(DetailsList::Files, title.clone(), rows, &marks, drawn, cx);
+        let see_all = has_more.then(|| {
+            let words = tr("conversation.details.see_all_shared");
+            see_all_button("channel-details-see-all-shared", words.clone())
+                .tooltip(words)
+                .on_click(cx.listener(|this, _, _, cx| this.select_pane(ChannelPane::Shared, cx)))
+        });
+        Some(
+            section(CHANNEL_DETAILS_SHARED_TAG, title)
+                .child(list)
+                .children(see_all),
+        )
+    }
+
     fn pinned_post_row(
         &self,
-        channel_id: &str,
         item: &PinnedPostItem,
+        press: Option<DetailsPress>,
+        has_keyboard: bool,
         directory: &crate::data::Directory,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let (channel_id, message_id) = (channel_id.to_owned(), item.message_id.clone());
         let author_name = item.byline.split(',').next().unwrap_or_default().to_owned();
-        h_flex()
-            .id(SharedString::from(format!(
-                "pinned-post-{}",
-                item.message_id
-            )))
-            .w_full()
-            .p(px(8.))
-            .gap(px(10.))
-            .items_start()
-            .rounded(px(8.))
-            .cursor_pointer()
-            .hover(|row| row.bg(theme::row_hover()))
-            .child(person_avatar(
-                directory,
-                item.author_id.as_deref(),
-                &author_name,
-                ITEM_AVATAR,
-            ))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(theme::text_label())
-                            .text_color(theme::text())
-                            .child(emoji_text(item.title.clone())),
-                    )
-                    .when(!item.byline.is_empty(), |column| {
-                        column.child(
-                            div()
-                                .truncate()
-                                .text_size(theme::text_small())
-                                .text_color(theme::text_muted())
-                                .child(item.byline.clone()),
-                        )
-                    }),
-            )
-            .button_named(joined([item.title.clone(), item.byline.clone()]))
-            .on_press(cx.listener(move |this, _, _, cx| {
-                this.jump_to_message(&channel_id, &message_id, cx);
-            }))
-            .into_any_element()
+        let avatar = person_avatar(
+            directory,
+            item.author_id.as_deref(),
+            &author_name,
+            ITEM_AVATAR,
+        );
+        let row = item_row(SharedString::from(format!(
+            "pinned-post-{}",
+            item.message_id
+        )))
+        .items_start()
+        .child(avatar)
+        .child(two_lines(
+            emoji_text(item.title.clone()),
+            item.byline.clone(),
+        ))
+        .button_named(joined([item.title.clone(), item.byline.clone()]))
+        .when(has_keyboard, |row| row.aria_active_descendant());
+        self.details_row_press(row, press, cx).into_any_element()
     }
-}
 
-impl ConversationView {
     fn person_row(
         &self,
         index: usize,
         person: &MemberRow,
+        press: Option<DetailsPress>,
+        has_keyboard: bool,
         directory: &crate::data::Directory,
+        cx: &Context<Self>,
     ) -> AnyElement {
-        let user_id = person.user_id.clone();
-        let avatar = person_avatar(directory, user_id.as_deref(), &person.name, ITEM_AVATAR);
-        let (avatar, status) = match user_id.as_deref() {
-            Some(id) => {
-                let presence = directory.presence_of(id);
-                let badge = directory.mask_offline_badge(id, presence);
-                (
-                    with_presence(avatar, badge, ITEM_AVATAR, theme::surface()).into_any_element(),
-                    directory.status_label(id, presence).to_owned(),
-                )
-            }
-            None => (avatar, String::new()),
+        let (avatar, status) = person_picture(person, directory);
+        let subline = match person.is_self {
+            true => tr("common.you"),
+            false => status,
         };
-        let subline = if person.is_self {
-            tr("common.you")
-        } else {
-            status
+        let words = joined([person.name.clone(), subline.clone()]);
+        let avatar = opens_profile_by_name(
+            div()
+                .id(("channel-details-person-avatar", index))
+                .flex_none(),
+            &person.name,
+            person.user_id.as_deref(),
+        )
+        .child(avatar);
+        let name = two_lines(person.name.clone(), subline)
+            .id(("channel-details-person-name", index))
+            .when(has_keyboard, |name| name.aria_active_descendant());
+        // A click on someone else opens your chat with them; the avatar opens the profile card.
+        // The name is the button: macOS leaves out what is inside one, as the avatar.
+        let view = cx.entity();
+        let name = match press.clone() {
+            Some(press) => name.button_named(words).on_a11y_action(
+                AccessibleAction::Click,
+                move |_, window, cx| {
+                    view.update(cx, |this, cx| this.press_in_details(&press, window, cx));
+                },
+            ),
+            None => name.role(Role::ListItem).aria_label(words),
         };
-        let opens_chat = user_id.filter(|_| !person.is_self);
-        h_flex()
-            .id(("channel-details-person", index))
-            .w_full()
-            .p(px(8.))
-            .gap(px(10.))
+        item_row(("channel-details-person", index))
             .items_center()
-            .rounded(px(8.))
-            .child(
-                opens_profile(
-                    div()
-                        .id(("channel-details-person-avatar", index))
-                        .flex_none(),
-                    person.user_id.as_deref(),
-                )
-                .child(avatar),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(theme::text_label())
-                            .text_color(theme::text())
-                            .child(person.name.clone()),
-                    )
-                    .when(!subline.is_empty(), |column| {
-                        column.child(
-                            div()
-                                .truncate()
-                                .text_size(theme::text_small())
-                                .text_color(theme::text_muted())
-                                .child(subline),
-                        )
-                    }),
-            )
-            // A click on someone else opens your chat with them; the avatar opens the profile card.
-            .when_some(opens_chat, |row, user_id| {
-                let app = self.app.clone();
+            .child(avatar)
+            .child(name)
+            .when_some(press, |row, press| {
                 row.cursor_pointer()
                     .hover(|row| row.bg(theme::row_hover()))
-                    .on_click(move |_, _, cx| {
-                        app.update(cx, |state, cx| state.open_chat_with(&user_id, cx));
-                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.press_in_details(&press, window, cx)
+                    }))
             })
             .into_any_element()
     }
 
     fn shared_file_row(
         &self,
-        channel_id: &str,
-        row: &SharedFileRow,
+        file: &SharedFileRow,
+        key: &SharedString,
+        press: Option<DetailsPress>,
+        has_keyboard: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let (channel_id, message_id) = (channel_id.to_owned(), row.message_id.clone());
-        let generation = self.initial_shared_generation();
-        h_flex()
-            .id(SharedString::from(format!(
-                "shared-file-{}-{}",
-                row.message_id, row.name
-            )))
-            .w_full()
-            .p(px(8.))
-            .gap(px(10.))
+        let row = item_row(key.clone())
             .items_start()
-            .rounded(px(8.))
-            .cursor_pointer()
-            .hover(|item| item.bg(theme::row_hover()))
-            .child(file_badge(row.kind, ITEM_AVATAR))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(theme::text_label())
-                            .text_color(theme::text())
-                            .child(row.name.clone()),
-                    )
-                    .when(!row.byline.is_empty(), |column| {
-                        column.child(
-                            div()
-                                .truncate()
-                                .text_size(theme::text_small())
-                                .text_color(theme::text_muted())
-                                .child(row.byline.clone()),
-                        )
-                    }),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if this.channel_details_open
-                    && this.initial_message_cache_current(cx)
-                    && this.initial_shared_generation() == generation
-                    && this.details_conversation_id().as_deref() == Some(channel_id.as_str())
-                {
-                    this.jump_to_message(&channel_id, &message_id, cx);
-                }
-            }))
-            .into_any_element()
+            .child(file_badge(file.kind, ITEM_AVATAR))
+            .child(two_lines(file.name.clone(), file.byline.clone()))
+            .button_named(joined([file.name.clone(), file.byline.clone()]))
+            .when(has_keyboard, |row| row.aria_active_descendant());
+        self.details_row_press(row, press, cx).into_any_element()
     }
+}
+
+fn person_key(index: usize, person: &MemberRow) -> SharedString {
+    match &person.user_id {
+        Some(user_id) => user_id.clone().into(),
+        None => format!("{index}-{}", person.name).into(),
+    }
+}
+
+/// Someone else's row opens your chat with them.
+fn person_press(person: &MemberRow) -> Option<DetailsPress> {
+    let user_id = person.user_id.clone().filter(|_| !person.is_self)?;
+    Some(DetailsPress::Chat { user_id })
+}
+
+/// The face with its presence, and the status in words.
+fn person_picture(person: &MemberRow, directory: &crate::data::Directory) -> (AnyElement, String) {
+    let user_id = person.user_id.as_deref();
+    let avatar = person_avatar(directory, user_id, &person.name, ITEM_AVATAR);
+    let Some(id) = user_id else {
+        return (avatar, String::new());
+    };
+    let presence = directory.presence_of(id);
+    let badge = directory.mask_offline_badge(id, presence);
+    let avatar = with_presence(avatar, badge, ITEM_AVATAR, theme::surface());
+    let status = directory.status_label(id, presence).to_owned();
+    (avatar.into_any_element(), status)
+}
+
+/// A message can have several files with one name: each has its number among them.
+fn file_key(file: &SharedFileRow, newer: &[SharedFileRow]) -> SharedString {
+    let is_twin =
+        |other: &&SharedFileRow| other.message_id == file.message_id && other.name == file.name;
+    let number = newer.iter().filter(is_twin).count();
+    format!("shared-file-{}-{}-{number}", file.message_id, file.name).into()
+}
+
+fn item_row(id: impl Into<ElementId>) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .w_full()
+        .p(px(8.))
+        .gap(px(10.))
+        .rounded(px(8.))
+}
+
+/// The name of an item above what is known of it.
+fn two_lines(name: impl IntoElement, byline: String) -> Div {
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap(px(2.))
+        .child(
+            div()
+                .truncate()
+                .text_size(theme::text_label())
+                .text_color(theme::text())
+                .child(name),
+        )
+        .when(!byline.is_empty(), |column| {
+            column.child(
+                div()
+                    .truncate()
+                    .text_size(theme::text_small())
+                    .text_color(theme::text_muted())
+                    .child(byline),
+            )
+        })
+}
+
+fn header_button(id: &'static str, icon: IconName) -> Button {
+    Button::new(id)
+        .icon(icon)
+        .ghost()
+        .size(px(BUTTON_SIZE))
+        .rounded(px(8.))
+}
+
+/// `words` tell a screen reader which list it opens.
+pub(super) fn see_all_button(id: &'static str, words: String) -> Button {
+    Button::new(id)
+        .debug_selector(move || id.into())
+        .ghost()
+        .label(tr("conversation.details.see_all"))
+        .accessibility_label(words)
 }
 
 fn people_title(rows: &[MemberRow], one_on_one: bool) -> String {
@@ -675,24 +795,30 @@ fn shown_people_count(total: usize, expanded: bool) -> usize {
     }
 }
 
-pub(super) fn section_title(text: String) -> Div {
-    div()
+pub(super) fn section_title(id: &'static str, text: String) -> Stateful<Div> {
+    read_heading(id, text)
         .py(px(8.))
         .text_size(theme::text_body())
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme::text())
-        .child(text)
 }
 
-fn header_title(text: String) -> Div {
-    div()
+pub(super) fn section(tag: &'static str, title: String) -> Div {
+    v_flex()
+        .w_full()
+        .gap(px(4.))
+        .debug_selector(move || tag.into())
+        .child(section_title(tag, title))
+}
+
+fn header_title(text: String) -> Stateful<Div> {
+    read_heading("channel-details-title", text)
         .flex_1()
         .min_w_0()
         .truncate()
         .text_size(px(15.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme::text())
-        .child(text)
 }
 
 #[cfg(test)]

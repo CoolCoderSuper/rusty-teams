@@ -518,7 +518,9 @@ impl ConversationView {
                 this.update(cx, |this, cx| {
                     let in_the_box = this.composer.read(cx).has_focus(window, cx);
                     let in_messages = this.message_cursor.list.has_focus(window);
-                    if in_the_box || in_messages || this.focus_handle.is_focused(window) {
+                    let in_details = this.details_lists.has_focus(window);
+                    let on_the_page = this.focus_handle.is_focused(window);
+                    if in_the_box || in_messages || in_details || on_the_page {
                         let thread_box = this.pane_composer(cx);
                         thread_box
                             .unwrap_or_else(|| this.composer.clone())

@@ -49,8 +49,9 @@ impl AppShell {
             }))
             .on_action(cx.listener(|this, _: &ToggleDetails, window, cx| {
                 this.close_lightbox(window, cx);
-                this.conversation
-                    .update(cx, |conversation, cx| conversation.toggle_details_pane(cx));
+                this.conversation.update(cx, |conversation, cx| {
+                    conversation.toggle_details_pane(window, cx)
+                });
             }))
             .on_action(cx.listener(|this, tab: &OpenHeaderTab, window, cx| {
                 this.close_lightbox(window, cx);

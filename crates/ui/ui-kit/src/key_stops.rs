@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui_kit::*;
 
-use crate::list_cursor::RING_WIDTH;
+use crate::list_cursor::{ListCursor, RING_WIDTH};
 use crate::theme;
 
 const RING_RADIUS: f32 = 6.;
@@ -105,9 +105,16 @@ pub const RING_ROOM: f32 = 3.;
 pub struct StopScroll {
     pub handle: ScrollHandle,
     shown: Rc<RefCell<Option<FocusHandle>>>,
+    lists: Rc<[FocusHandle]>,
 }
 
 impl StopScroll {
+    /// These lists in the area scroll to their own row.
+    pub fn leave_to(mut self, lists: &[ListCursor]) -> Self {
+        self.lists = lists.iter().map(|list| list.tab_stop(true)).collect();
+        self
+    }
+
     /// What an area that scrolls down holds.
     pub fn content(&self, content: impl IntoElement) -> Div {
         let (before, after) = self.around(Axis::Vertical);
@@ -145,9 +152,11 @@ impl StopScroll {
     ) {
         let focused = window.focused(cx).filter(|_| stop.is_some());
         let is_new = *self.shown.borrow() != focused;
+        let is_list = (focused.as_ref()).is_some_and(|stop| self.lists.contains(stop));
         self.shown.replace(focused);
         if let Some(stop) = stop
             && is_new
+            && !is_list
             && window.last_input_was_keyboard()
         {
             self.scroll_to(stop.dilate(px(RING_ROOM)), axis, window, cx);

@@ -155,9 +155,7 @@ impl ConversationView {
         };
         self.mark_read(trigger, cx);
         self.refresh_pin_previews(cx);
-        self.pinned_posts_expanded = false;
-        self.details_people_expanded = false;
-        self.details_updates_expanded = false;
+        self.fold_details();
         if let Some(conversation_id) = self.pin_conversation_id() {
             self.app.update(cx, |state, cx| {
                 state.refresh_pins(&conversation_id, cx);
