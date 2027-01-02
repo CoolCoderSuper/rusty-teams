@@ -30,8 +30,10 @@ const GUEST_RENEW_GAP: Duration = Duration::from_secs(10 * 60);
 const STOP_TIMEOUT: Duration = Duration::from_secs(6);
 /// Work cookie read, personal browser start, cookie write and stop. A miss falls back to sign-in.
 const CARRY_TIMEOUT: Duration = Duration::from_secs(25);
-/// How often the cookie copy looks again while the restarted work page is still loading.
+/// How often the cookie copy looks again for a ready Teams Free page.
 const CARRY_POLL: Duration = Duration::from_millis(250);
+/// Cookie read of the open sign-in window. After a miss the user may have to sign in again.
+const SAVE_TIMEOUT: Duration = Duration::from_secs(3);
 const GUEST_SIGN_IN_MAX_TRIES: u8 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +74,16 @@ struct Host {
     /// Set when AppState could not persist an automatic personal handoff, so the watcher may
     /// offer the next valid sign-in again.
     personal_follow_retry: AtomicBool,
+    /// Read before the work window hides: the restarted browser no longer shows Teams Free.
+    personal_session: Mutex<Option<PersonalSession>>,
+}
+
+/// The Teams Free cookies of the work browser while its page was signed in as `account`, as
+/// `Storage.setCookies` parameters. No `Debug`: they must not reach a log.
+struct PersonalSession {
+    account: String,
+    cookies: serde_json::Value,
+    saved_at: tokio::time::Instant,
 }
 
 fn describe_browser_error(error: &browser::BrowserError) -> String {
@@ -170,6 +182,7 @@ impl BrowserHost {
             guest_sign_in_tenant: Mutex::new(None),
             guest_session_tenant: Mutex::new(primary_guest),
             personal_follow_retry: AtomicBool::new(false),
+            personal_session: Mutex::new(None),
         }))
     }
 
@@ -532,18 +545,7 @@ impl BrowserHost {
                 }
             };
             if let Some(account) = follow.step(&sign_in) {
-                self.0.log.record(
-                    "browser_sign_in: the work window signed in to Teams Free, following the personal account",
-                );
-                // As on a refused consumer token: the app owns the context write and the
-                // relaunch. `SwitchToPersonal` bypasses `RefusalOnce`; `AppState` coalesces
-                // duplicate switches through its relaunch guard. Keep the watcher running so a
-                // failed relaunch still hides a later sign-in window.
-                let refused = crate::backend::ConnectionState::UnsupportedAccount;
-                let _ = self.0.ui_events.send(BackendEvent::Connection(refused));
-                let _ = self.0.ui_events.send(BackendEvent::SwitchToPersonal {
-                    account: Some(account),
-                });
+                self.follow_personal(account, browser.cookies()).await;
             }
             if sign_in_window_step(
                 &mut tracker,
@@ -835,6 +837,7 @@ impl crate::browser_control::BrowserControl for BrowserHost {
     }
 
     fn personal_handoff_failed(&self) {
+        self.take_personal_session();
         self.0.personal_follow_retry.store(true, Ordering::SeqCst);
     }
 
@@ -945,6 +948,140 @@ impl CarryLive {
 }
 
 impl BrowserHost {
+    /// Hands the personal account over to the app. `UnsupportedAccount` restarts this browser hidden
+    /// on work Teams, so the cookies are read before it is sent.
+    async fn follow_personal(
+        &self,
+        account: String,
+        cookies: impl Future<Output = Result<serde_json::Value, browser::BrowserError>>,
+    ) {
+        self.0.log.record(
+            "browser_sign_in: the work window signed in to Teams Free, following the personal account",
+        );
+        self.save_personal_session(&account, cookies).await;
+        // As on a refused consumer token: the app owns the context write and the
+        // relaunch. `SwitchToPersonal` bypasses `RefusalOnce`; `AppState` coalesces
+        // duplicate switches through its relaunch guard. The watcher keeps running so a
+        // failed relaunch still hides a later sign-in window.
+        let refused = crate::backend::ConnectionState::UnsupportedAccount;
+        let _ = self.0.ui_events.send(BackendEvent::Connection(refused));
+        let _ = self.0.ui_events.send(BackendEvent::SwitchToPersonal {
+            account: Some(account),
+        });
+        // The app may skip the switch. Nothing takes the cookies then.
+        let host = self.clone();
+        app_base::runtime::handle().spawn(async move {
+            tokio::time::sleep(CARRY_TIMEOUT).await;
+            host.drop_expired_personal_session();
+        });
+    }
+
+    /// Keeps the Teams Free cookies of the sign-in window for the copy into the personal profile.
+    async fn save_personal_session(
+        &self,
+        account: &str,
+        cookies: impl Future<Output = Result<serde_json::Value, browser::BrowserError>>,
+    ) {
+        let cookies = match tokio::time::timeout(SAVE_TIMEOUT, cookies).await {
+            Ok(Ok(cookies)) => self.teams_free_cookies(&cookies),
+            Ok(Err(error)) => {
+                self.0.log.record(format!(
+                    "browser_sign_in: personal session cookies not read: {error}"
+                ));
+                None
+            }
+            Err(_) => {
+                self.0
+                    .log
+                    .record("browser_sign_in: reading the personal session cookies timed out");
+                None
+            }
+        };
+        *self
+            .0
+            .personal_session
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = cookies.map(|cookies| PersonalSession {
+            account: account.to_owned(),
+            cookies,
+            saved_at: tokio::time::Instant::now(),
+        });
+    }
+
+    /// Leaves the cookies of a later try, which has a timer of its own.
+    fn drop_expired_personal_session(&self) {
+        self.0
+            .personal_session
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take_if(|session| session.saved_at.elapsed() >= CARRY_TIMEOUT);
+    }
+
+    fn teams_free_cookies(&self, cookies: &serde_json::Value) -> Option<serde_json::Value> {
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        let params = session::personal_handoff::personal_session_cookies(cookies, now_secs);
+        if params.is_none() {
+            self.0
+                .log
+                .record("browser_sign_in: work browser had no Teams Free session to carry");
+        }
+        params
+    }
+
+    fn take_personal_session(&self) -> Option<PersonalSession> {
+        self.0
+            .personal_session
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+    }
+
+    /// The saved cookies when they belong to `expected`, else those of the page itself.
+    async fn personal_session_to_carry(
+        &self,
+        work: &browser::Browser,
+        expected: Option<&str>,
+    ) -> Option<serde_json::Value> {
+        if let Some(saved) = self.take_personal_session()
+            && session::personal_handoff::carry_session_for_account(expected, Some(&saved.account))
+        {
+            return Some(saved.cookies);
+        }
+        // A refused token found the account, not the window. Wait until the Teams Free page is
+        // ready and still names the saved account; a different name stops the copy at once.
+        loop {
+            let report = work.personal_sign_in_report().await;
+            if report.ready
+                && session::personal_handoff::carry_session_for_account(
+                    expected,
+                    report.account.as_deref(),
+                )
+            {
+                break;
+            }
+            if report.account.as_deref().is_some_and(|account| {
+                !session::personal_handoff::carry_session_for_account(expected, Some(account))
+            }) {
+                self.0.log.record(
+                    "browser_sign_in: Teams Free cookies stay put until the work profile names the handoff account",
+                );
+                return None;
+            }
+            tokio::time::sleep(CARRY_POLL).await;
+        }
+        match work.cookies().await {
+            Ok(cookies) => self.teams_free_cookies(&cookies),
+            Err(error) => {
+                self.0.log.record(format!(
+                    "browser_sign_in: personal session cookies not read: {error}"
+                ));
+                None
+            }
+        }
+    }
+
     /// Copies the Teams Free cookies from the work browser into the personal profile, so the
     /// relaunch does not ask for the same Microsoft sign-in again. The profiles themselves stay
     /// separate. A failed write restores the cookies the personal profile held before the copy.
@@ -968,48 +1105,10 @@ impl BrowserHost {
             );
             return;
         }
-        // The work browser may have just gone headless. Wait until that Teams Free page is
-        // ready and still names the saved account; a different name stops the copy at once.
-        loop {
-            let report = work.personal_sign_in_report().await;
-            if report.ready
-                && session::personal_handoff::carry_session_for_account(
-                    expected.as_deref(),
-                    report.account.as_deref(),
-                )
-            {
-                break;
-            }
-            if report.account.as_deref().is_some_and(|account| {
-                !session::personal_handoff::carry_session_for_account(
-                    expected.as_deref(),
-                    Some(account),
-                )
-            }) {
-                self.0.log.record(
-                    "browser_sign_in: Teams Free cookies stay put until the work profile names the handoff account",
-                );
-                return;
-            }
-            tokio::time::sleep(CARRY_POLL).await;
-        }
-        let cookies = match work.cookies().await {
-            Ok(cookies) => cookies,
-            Err(error) => {
-                self.0.log.record(format!(
-                    "browser_sign_in: personal session cookies not read: {error}"
-                ));
-                return;
-            }
-        };
-        let now_secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs());
-        let Some(params) = session::personal_handoff::personal_session_cookies(&cookies, now_secs)
+        let Some(params) = self
+            .personal_session_to_carry(&work, expected.as_deref())
+            .await
         else {
-            self.0
-                .log
-                .record("browser_sign_in: work browser had no Teams Free session to carry");
             return;
         };
         let count = params["cookies"].as_array().map_or(0, Vec::len);
@@ -1813,6 +1912,100 @@ mod tests {
             personal_check_wait(Unverified, Some(STARTUP_WAIT)),
             PersonalCheckWait::LoginRequired
         );
+    }
+
+    #[tokio::test]
+    async fn the_teams_free_cookies_are_read_before_the_window_is_told_to_hide() {
+        let (ui_events, mut events) = mpsc::unbounded_channel();
+        let host = BrowserHost::with_typed_email(
+            Account::default(),
+            SessionDiagnostics::default(),
+            TeamsContext::Work,
+            ui_events,
+            Vec::new(),
+            TypedEmail::new(None, TeamsContext::Work, false),
+            None,
+        );
+        let cookie = |domain: &str| serde_json::json!({ "name": "a", "value": "b", "domain": domain, "path": "/" });
+        let read = async {
+            assert!(events.try_recv().is_err(), "the window hides too early");
+            Ok(serde_json::json!({
+                "cookies": [cookie(".live.com"), cookie("work.example.test")]
+            }))
+        };
+        host.follow_personal("ada@example.test".into(), read).await;
+
+        assert!(matches!(
+            events.try_recv(),
+            Ok(BackendEvent::Connection(
+                crate::backend::ConnectionState::UnsupportedAccount
+            ))
+        ));
+        assert!(matches!(
+            events.try_recv(),
+            Ok(BackendEvent::SwitchToPersonal { account: Some(account) })
+                if account == "ada@example.test"
+        ));
+        let saved = host.take_personal_session().unwrap();
+        assert_eq!(saved.account, "ada@example.test");
+        let kept = saved.cookies["cookies"].as_array().unwrap();
+        assert_eq!(kept.len(), 1, "only the Teams Free cookies are kept");
+        assert_eq!(kept[0]["domain"], ".live.com");
+    }
+
+    /// The work browser answers nothing here, like after its restart on work Teams.
+    #[tokio::test(start_paused = true)]
+    async fn the_saved_teams_free_session_is_carried_without_its_page() {
+        let inputs = browser::ConfigInputs {
+            windows_variables: Default::default(),
+            linux_data_dir: Some("/nonexistent/data".into()),
+            home_dir: Some("/nonexistent".into()),
+            to_local: &|path: &str| path.to_owned(),
+        };
+        let config = browser::Config::resolve(browser::Platform::Linux, 9555, &inputs).unwrap();
+        let work = browser::Browser::new(config);
+        let (ui_events, _ui_events) = mpsc::unbounded_channel();
+        let host = BrowserHost::with_typed_email(
+            Account::default(),
+            SessionDiagnostics::default(),
+            TeamsContext::Work,
+            ui_events,
+            Vec::new(),
+            TypedEmail::new(None, TeamsContext::Work, false),
+            None,
+        );
+        let save = |account: &str| {
+            *host.0.personal_session.lock().unwrap() = Some(PersonalSession {
+                account: account.to_owned(),
+                cookies: serde_json::json!({ "cookies": [] }),
+                saved_at: tokio::time::Instant::now(),
+            });
+        };
+        let carry = || {
+            tokio::time::timeout(
+                CARRY_TIMEOUT,
+                host.personal_session_to_carry(&work, Some("ada@example.test")),
+            )
+        };
+
+        save("Ada@example.test");
+        assert_eq!(
+            carry().await,
+            Ok(Some(serde_json::json!({ "cookies": [] })))
+        );
+        // Used once, and never for another account.
+        assert!(carry().await.is_err());
+        save("bea@example.test");
+        assert!(carry().await.is_err());
+
+        // The timer of a first try fires while the cookies of a second one wait.
+        save("ada@example.test");
+        tokio::time::advance(CARRY_TIMEOUT - Duration::from_secs(1)).await;
+        host.drop_expired_personal_session();
+        assert!(host.0.personal_session.lock().unwrap().is_some());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        host.drop_expired_personal_session();
+        assert!(host.0.personal_session.lock().unwrap().is_none());
     }
 
     #[test]
