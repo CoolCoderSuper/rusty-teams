@@ -54,11 +54,19 @@ pub(crate) fn command_with_pipe_fds(program: impl AsRef<OsStr>) -> Command {
             .arg("--watch-bus")
             .arg("--forward-fd=3")
             .arg("--forward-fd=4")
+            .args(session_type_argument(std::env::var_os("XDG_SESSION_TYPE")))
             .arg(program);
         command
     } else {
         Command::new(program)
     }
+}
+
+/// Host processes get the environment of Flatpak's session helper, which can lack
+/// `XDG_SESSION_TYPE`. Chromium may then pick X11 despite `WAYLAND_DISPLAY` and exit when no X
+/// server answers. The display names stay the helper's: the sandbox may have its own.
+fn session_type_argument(session_type: Option<OsString>) -> Option<&'static str> {
+    (session_type? == "wayland").then_some("--env=XDG_SESSION_TYPE=wayland")
 }
 
 /// The host's `PATH`, read once inside a Flatpak.
@@ -217,4 +225,20 @@ fn host_path_files() -> &'static (HashSet<PathBuf>, HashSet<PathBuf>) {
             .unwrap_or_default();
         (directories, files)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::session_type_argument;
+
+    #[test]
+    fn only_a_wayland_session_type_reaches_the_host_browser() {
+        assert_eq!(
+            session_type_argument(Some("wayland".into())),
+            Some("--env=XDG_SESSION_TYPE=wayland")
+        );
+        for other in [Some("tty".into()), Some("".into()), None] {
+            assert_eq!(session_type_argument(other), None);
+        }
+    }
 }
