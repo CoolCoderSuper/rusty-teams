@@ -494,6 +494,7 @@ mod platform {
     };
 
     pub fn terminate_current() {
+        crate::native_dumps::end_process_copy();
         let _ = unsafe { TerminateProcess(GetCurrentProcess(), 0) };
     }
 
