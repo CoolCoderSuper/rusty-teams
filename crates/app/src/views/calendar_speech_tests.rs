@@ -119,6 +119,19 @@ fn a_press_on_a_meeting_opens_it_in_every_view(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_join_keys_join_the_open_meeting(cx: &mut TestAppContext) {
+    let _english = locale_test_lock();
+    cx.executor().allow_parking();
+    let (mut visual, app) = calendar_page(cx);
+    click(&mut visual, &standup(16));
+    assert_eq!(nodes(&mut visual, "Button", OPEN_CARD).len(), 1);
+    visual.simulate_keystrokes("secondary-j");
+    collect(&mut visual, None);
+    assert!(nodes(&mut visual, "Button", OPEN_CARD).is_empty());
+    assert!(app.read_with(&visual, |state, _| state.call.is_some()));
+}
+
+#[gpui_kit::test]
 fn the_card_of_a_cancelled_event_only_removes_it_and_does_not_ask(cx: &mut TestAppContext) {
     let _english = locale_test_lock();
     let (mut visual, _) = calendar_page(cx);

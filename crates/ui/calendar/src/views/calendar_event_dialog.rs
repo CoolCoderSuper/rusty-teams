@@ -26,7 +26,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use teams_core::{CalendarBodyPart, ImageRef};
 
-use super::shortcuts::{EVENT_DIALOG_CONTEXT, JoinEvent, Scope, bind_scopes};
+use super::shortcuts::{EVENT_DIALOG_CONTEXT, JoinEvent};
 use crate::app_state::{AppEvent, AppState};
 use crate::call::week_grid::{all_day_dates, is_effective_all_day};
 use crate::events::answerable_series;
@@ -122,7 +122,6 @@ impl EventPeek {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        bind_scopes(cx, &[Scope::EventDialog]);
         let event_key = event.object_id.clone();
         let opening_preview = event
             .body_preview
