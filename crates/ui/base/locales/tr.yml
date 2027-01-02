@@ -1005,6 +1005,8 @@ calls:
     whiteboard: "Microsoft Whiteboard"
     whiteboard_detail: "Birlikte beyaz tahtada çalışın."
     decks: "PowerPoint Canlı"
+    browse_onedrive: "OneDrive'a göz at"
+    browse_computer: "Bilgisayarıma gözat"
   breakout:
     assign_managers: "Odaları yönetmek için sunucu ata"
     no_invited_presenters: "Davet edilenler arasında sunucu yok. Odaları yalnızca sunucular yönetebilir."

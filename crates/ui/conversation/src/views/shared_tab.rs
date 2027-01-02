@@ -26,10 +26,10 @@ use teams_core::{
     LibraryAccessOverview, PermissionChange,
 };
 
-use super::drive_entry::{BADGE_SIZE, entry_badge, modified_text};
 use super::file_badge::file_badge;
 use super::widgets::{icon, menu_icon};
 use crate::office_files::OfficeFile;
+use app_widgets::views::drive_entry::{BADGE_SIZE, entry_badge, modified_text};
 
 use crate::channel_files::{
     LibraryPath, LibrarySort, LibrarySortField, MessageFilter, SharedContent, SharedGroup,

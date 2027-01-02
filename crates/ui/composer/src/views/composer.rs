@@ -28,7 +28,6 @@ mod alt_text;
 pub mod app_picker;
 mod attach_menu;
 pub mod clip_dialog;
-mod cloud_picker;
 mod code_language;
 mod cross_post;
 mod custom_emoji;
@@ -414,7 +413,10 @@ pub struct Composer {
     importance: store::MessageImportance,
     rewrite: rewrite::RewritePanel,
     attach_menu: attach_menu::AttachMenu,
-    cloud_picker: Option<(Entity<cloud_picker::CloudPicker>, Subscription)>,
+    cloud_picker: Option<(
+        Entity<app_widgets::views::cloud_picker::CloudPicker>,
+        Subscription,
+    )>,
     /// The reply in a thread goes to the chat as well. Like in Teams, for one message.
     share_in_main: bool,
     delivery_menu: bool,

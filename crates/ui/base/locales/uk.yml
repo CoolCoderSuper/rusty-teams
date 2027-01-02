@@ -1005,6 +1005,8 @@ calls:
     whiteboard: "Microsoft Whiteboard"
     whiteboard_detail: "Співпрацюйте на дошці."
     decks: "PowerPoint наживо"
+    browse_onedrive: "Огляд OneDrive"
+    browse_computer: "Огляд мого комп'ютера"
   breakout:
     assign_managers: "Призначити доповідачів для керування кімнатами"
     no_invited_presenters: "Серед запрошених немає доповідачів. Керувати кімнатами можуть лише доповідачі."

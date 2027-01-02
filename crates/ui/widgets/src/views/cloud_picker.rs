@@ -1,8 +1,10 @@
+use app_base::runtime;
 use app_ui_kit::key_stops::StopScroll;
 use app_ui_kit::list_cursor::{
     ListCursor, ListKey, ListMarks, RING_WIDTH, TabStop as _, with_mouse_press,
 };
 use app_ui_kit::spoken::{SpokenControl as _, counted, joined, read_heading, read_news, read_text};
+use app_ui_kit::window_corners::WindowCorners as _;
 use chrono::{DateTime, Utc};
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -11,15 +13,13 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use teams_core::{CloudFile, DriveEntry, DriveFolder, QuickSite};
+use teams_core::{CloudFile, DriveEntry, DriveFolder, FileKind, QuickSite};
 
 use crate::app_state::AppState;
 use crate::i18n::{tr, tr_with};
-use crate::runtime;
 use crate::theme::{self, ElevatedSurface as _};
 use crate::views::drive_entry::{entry_badge, modified_text};
 use crate::views::widgets::symbol;
-use crate::window_corners::WindowCorners as _;
 
 pub const CLOUD_PICKER_TAG: &str = "composer/cloud-picker";
 const CLOUD_CURSOR_TAG: &str = "composer/cloud-picker/cursor";
@@ -66,6 +66,22 @@ enum Rows {
     Ready(Vec<DriveEntry>),
 }
 
+/// What the picker is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Picks {
+    Files,
+    /// One file, for PowerPoint Live.
+    Deck,
+}
+
+impl Picks {
+    fn offers(self, entry: &DriveEntry) -> bool {
+        self == Picks::Files
+            || entry.is_folder()
+            || FileKind::from_name(&entry.name) == FileKind::PowerPoint
+    }
+}
+
 pub enum CloudPickerEvent {
     Attach(Vec<CloudFile>),
     Close,
@@ -73,6 +89,7 @@ pub enum CloudPickerEvent {
 
 pub struct CloudPicker {
     app: Entity<AppState>,
+    picks: Picks,
     place: Place,
     sites: Vec<QuickSite>,
     crumbs: Vec<Crumb>,
@@ -172,9 +189,10 @@ pub fn opened_ago(time: DateTime<Utc>, now: DateTime<Utc>) -> Option<String> {
 }
 
 impl CloudPicker {
-    pub fn new(app: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+    pub fn new(app: Entity<AppState>, picks: Picks, cx: &mut Context<Self>) -> Self {
         let mut picker = CloudPicker {
             app,
+            picks,
             place: Place::Home,
             sites: Vec::new(),
             crumbs: Vec::new(),
@@ -258,7 +276,7 @@ impl CloudPicker {
                                 folder,
                             });
                         }
-                        this.rows = Rows::Ready(entries);
+                        this.show_entries(entries);
                     }
                     _ => this.rows = Rows::Failed,
                 }
@@ -267,6 +285,11 @@ impl CloudPicker {
             .ok();
         })
         .detach();
+    }
+
+    fn show_entries(&mut self, mut entries: Vec<DriveEntry>) {
+        entries.retain(|entry| self.picks.offers(entry));
+        self.rows = Rows::Ready(entries);
     }
 
     fn root_name(&self) -> String {
@@ -294,7 +317,7 @@ impl CloudPicker {
 
     fn open_demo_place(&mut self, cx: &mut Context<Self>) {
         match self.place {
-            Place::Home => self.rows = Rows::Ready(demo_rows()),
+            Place::Home => self.show_entries(demo_rows()),
             Place::MyFiles => {
                 let root = DriveFolder {
                     drive_id: "demo-drive".into(),
@@ -319,7 +342,7 @@ impl CloudPicker {
     fn list_folder(&mut self, folder: DriveFolder, cx: &mut Context<Self>) {
         let generation = self.wait_for_rows(cx);
         if self.app.read(cx).mode.demo {
-            self.rows = Rows::Ready(demo_folder_rows(&folder));
+            self.show_entries(demo_folder_rows(&folder));
             return;
         }
         let Some(engine) = self.app.read(cx).engine.clone() else {
@@ -331,10 +354,10 @@ impl CloudPicker {
             let result = receiver.await;
             this.update(cx, |this, cx| {
                 if this.generation == generation {
-                    this.rows = match result {
-                        Ok(Ok(entries)) => Rows::Ready(entries),
-                        _ => Rows::Failed,
-                    };
+                    match result {
+                        Ok(Ok(entries)) => this.show_entries(entries),
+                        _ => this.rows = Rows::Failed,
+                    }
                     cx.notify();
                 }
             })
@@ -356,7 +379,12 @@ impl CloudPicker {
             Some(index) => {
                 self.selected.remove(index);
             }
-            None => self.selected.push(entry),
+            None => {
+                if self.picks == Picks::Deck {
+                    self.selected.clear();
+                }
+                self.selected.push(entry);
+            }
         }
         cx.notify();
     }
@@ -864,6 +892,7 @@ impl Render for CloudPicker {
                     .occlude()
                     .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
                         if event.keystroke.key == "escape" {
+                            cx.stop_propagation();
                             cx.emit(CloudPickerEvent::Close);
                         }
                     }))

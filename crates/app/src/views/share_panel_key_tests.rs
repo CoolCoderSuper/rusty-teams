@@ -324,3 +324,60 @@ fn the_keyboard_goes_back_to_the_toolbar_after_a_refused_share(cx: &mut TestAppC
     press_key(&mut window.visual, "enter");
     assert!(is_open(&mut window));
 }
+
+#[gpui_kit::test]
+fn a_powerpoint_file_from_onedrive_goes_to_the_meeting(cx: &mut TestAppContext) {
+    let _english = locale_test_lock();
+    cx.executor().allow_parking();
+    let mut window = open_panel(cx, 2);
+    window.change(|call| {
+        call.meeting_target = Some(calling::MeetingTarget {
+            thread_id: "19:meeting_standup@thread.v2".into(),
+            message_id: None,
+            tenant_id: "tenant-1".into(),
+            organizer_id: "ada".into(),
+            meeting_data: None,
+        });
+    });
+    let app = window.app.clone();
+    window.visual.update(|_, cx| {
+        cx.set_reduce_motion(true);
+        app.update(cx, |state, cx| {
+            state.web_pages = Some(state::app_state::WebViewProfile {
+                user_data_folder: Default::default(),
+                os_sso: false,
+            });
+            cx.notify();
+        })
+    });
+    node(&mut window.visual, "Button", "Browse my computer");
+    press(
+        &mut window.visual,
+        "Browse OneDrive",
+        AccessibleAction::Click,
+    );
+    node(&mut window.visual, "Dialog", "Attach cloud files");
+    let files = nodes(&mut window.visual, "CheckBox", "");
+    let names = Vec::from_iter(files.iter().filter_map(|file| file["label"].as_str()));
+    assert!(
+        matches!(names[..], [deck] if deck.starts_with("Q4 planning.pptx")),
+        "{names:?}"
+    );
+    press_key(&mut window.visual, "escape");
+    assert!(nodes(&mut window.visual, "Dialog", "Attach cloud files").is_empty());
+    assert!(is_open(&mut window), "only the files close");
+
+    tab_to_name(&mut window.visual, "Browse OneDrive");
+    press_key(&mut window.visual, "enter");
+    let deck = nodes(&mut window.visual, "CheckBox", "Q4 planning.pptx");
+    let deck = deck[0]["label"].as_str().unwrap().to_owned();
+    press(&mut window.visual, &deck, AccessibleAction::Click);
+    press(&mut window.visual, "Attach", AccessibleAction::Click);
+    assert!(!is_open(&mut window));
+    // Nothing can show its page here, and the app says so.
+    let notice = app.read_with(&window.visual, |state, _| {
+        state.notice.as_ref().map(|notice| notice.text.clone())
+    });
+    let failed = crate::i18n::tr("calls.notice.deck_share_failed");
+    assert_eq!(notice, Some(failed));
+}

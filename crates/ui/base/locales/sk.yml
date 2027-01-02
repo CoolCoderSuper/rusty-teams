@@ -1005,6 +1005,8 @@ calls:
     whiteboard: "Microsoft Whiteboard"
     whiteboard_detail: "Spolupracujte na tabuli."
     decks: "PowerPoint Live"
+    browse_onedrive: "Prehľadávať OneDrive"
+    browse_computer: "Prehľadávať počítač"
   breakout:
     assign_managers: "Priradiť prezentujúcich na správu miestností"
     no_invited_presenters: "Nikto z pozvaných nie je prezentujúci. Miestnosti môžu spravovať len prezentujúci."

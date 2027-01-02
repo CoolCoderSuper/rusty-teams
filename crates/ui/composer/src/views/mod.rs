@@ -1,7 +1,6 @@
 pub mod announcement_banner;
 pub mod attachment_tray;
 pub mod composer;
-pub mod drive_entry;
 pub mod emoji_popup;
 pub mod format_toolbar;
 pub mod fun_picker;

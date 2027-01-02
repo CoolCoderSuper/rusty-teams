@@ -1005,6 +1005,8 @@ calls:
     whiteboard: "Microsoft Whiteboard"
     whiteboard_detail: "Làm việc cùng nhau trên bảng trắng."
     decks: "PowerPoint trực tiếp"
+    browse_onedrive: "Duyệt OneDrive"
+    browse_computer: "Duyệt máy tính của tôi"
   breakout:
     assign_managers: "Chỉ định diễn giả quản lý phòng"
     no_invited_presenters: "Không có ai được mời là diễn giả. Chỉ diễn giả mới có thể quản lý phòng."

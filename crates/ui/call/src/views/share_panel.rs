@@ -23,7 +23,7 @@ use super::call_view_menu::menu_switch;
 use super::covers::Covers;
 use super::presenter_mode::mode_tiles;
 use super::share_camera::{content_camera_row, more_row};
-use super::widgets::icon;
+use super::widgets::{icon, symbol};
 use crate::app_state::AppState;
 use crate::call::{ActiveCall, CallModel};
 use crate::i18n::{tr, tr_with};
@@ -33,6 +33,7 @@ use app_ui_kit::key_stops::{StopScroll, held_key_presses_nothing};
 use app_ui_kit::layout::ISLAND_GAP;
 use app_ui_kit::list_cursor::{RING_WIDTH, TabStop as _};
 use app_ui_kit::spoken::{SpokenControl as _, joined, open_words, read_heading, read_text};
+use app_widgets::views::cloud_picker::{CloudPicker, CloudPickerEvent, Picks};
 use state::call::deck::{CloudFile, FileKind};
 
 pub const SHARE_PANEL_TAG: &str = "call-share-panel";
@@ -174,6 +175,8 @@ pub struct SharePanel {
     width: f32,
     chosen: Option<SourceKey>,
     folded: HashSet<Section>,
+    /// Open to pick a deck from OneDrive.
+    cloud_picker: Option<(Entity<CloudPicker>, Subscription)>,
     _app_changes: Subscription,
 }
 
@@ -190,6 +193,7 @@ impl SharePanel {
             width: PANEL_WIDTH,
             chosen: None,
             folded: HashSet::new(),
+            cloud_picker: None,
             _app_changes: changes,
         }
     }
@@ -618,15 +622,77 @@ impl SharePanel {
     }
 
     /// The PowerPoint files that the user opened last.
-    fn decks(&self, cx: &App) -> Vec<AnyElement> {
+    fn decks(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let state = self.app.read(cx);
         if !state.can_share_deck() {
             return Vec::new();
         }
         let files = state.decks.recent.iter().enumerate();
-        files
+        let mut rows: Vec<AnyElement> = files
             .map(|(index, file)| deck_row(&self.app, index, file))
-            .collect()
+            .collect();
+        let from_cloud = browse_row(
+            "browse-onedrive",
+            "cloud",
+            tr("calls.share.browse_onedrive"),
+        )
+        .on_press(cx.listener(|panel, _, window, cx| panel.open_cloud_picker(window, cx)));
+        let from_computer = browse_row(
+            "browse-computer",
+            "upload",
+            tr("calls.share.browse_computer"),
+        )
+        .on_press(cx.listener(|panel, _, _, cx| panel.pick_local_deck(cx)));
+        rows.extend([
+            from_cloud.into_any_element(),
+            from_computer.into_any_element(),
+        ]);
+        rows
+    }
+
+    fn open_cloud_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let app = self.app.clone();
+        let picker = cx.new(|cx| CloudPicker::new(app, Picks::Deck, cx));
+        let events = cx.subscribe_in(
+            &picker,
+            window,
+            |panel, _, event: &CloudPickerEvent, window, cx| {
+                panel.cloud_picker = None;
+                window.focus(&panel.focus, cx);
+                cx.notify();
+                if let CloudPickerEvent::Attach(files) = event
+                    && let Some(file) = files.first().cloned()
+                {
+                    (panel.app).update(cx, |state, cx| state.share_deck(file, cx));
+                }
+            },
+        );
+        self.cloud_picker = Some((picker, events));
+        cx.notify();
+    }
+
+    fn pick_local_deck(&mut self, cx: &mut Context<Self>) {
+        let call_id = |state: &AppState| state.call.as_ref().map(|call| call.id);
+        let asked_in = call_id(self.app.read(cx));
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        let app = self.app.clone();
+        cx.spawn(async move |_, cx| {
+            if let Ok(Ok(Some(mut paths))) = receiver.await
+                && let Some(path) = paths.pop()
+            {
+                app.update(cx, |state, cx| {
+                    if call_id(state) == asked_in {
+                        state.share_local_deck(path, cx);
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     fn preview(&self, shown: &Shown, cx: &mut Context<Self>) -> impl IntoElement {
@@ -795,9 +861,33 @@ fn whiteboard_row(app: &Entity<AppState>) -> impl IntoElement {
 
 fn deck_row(app: &Entity<AppState>, index: usize, file: &CloudFile) -> AnyElement {
     let (app, shared) = (app.clone(), file.clone());
+    deck_line(format!("deck-{index}"), file.name.clone())
+        .on_press(move |_, _, cx| {
+            app.update(cx, |state, cx| state.share_deck(shared.clone(), cx));
+        })
+        .child(file_badge(FileKind::PowerPoint, DECK_ICON))
+        .child(div().flex_1().min_w_0().truncate().child(file.name.clone()))
+        .into_any_element()
+}
+
+fn browse_row(tag: &'static str, glyph: &'static str, name: String) -> Stateful<Div> {
+    let glyph = symbol(glyph, DECK_ICON, theme::text_soft());
+    deck_line(tag.to_owned(), name.clone())
+        .child(
+            h_flex()
+                .w(px(DECK_ICON))
+                .flex_none()
+                .justify_center()
+                .child(glyph),
+        )
+        .child(div().flex_1().min_w_0().truncate().child(name))
+}
+
+fn deck_line(tag: String, name: String) -> Stateful<Div> {
+    let tag = format!("{SHARE_PANEL_TAG}/{tag}");
     h_flex()
-        .id(("call-share-deck", index))
-        .debug_selector(move || format!("{SHARE_PANEL_TAG}/deck-{index}"))
+        .id(ElementId::Name(tag.clone().into()))
+        .debug_selector(move || tag)
         .w_full()
         .h(px(LIST_ROW_HEIGHT))
         .flex_none()
@@ -809,13 +899,7 @@ fn deck_row(app: &Entity<AppState>, index: usize, file: &CloudFile) -> AnyElemen
         .hover(|row| row.bg(theme::popup_hover()))
         .cursor_pointer()
         .tab_stop_with_ring_inside()
-        .button_named(file.name.clone())
-        .on_press(move |_, _, cx| {
-            app.update(cx, |state, cx| state.share_deck(shared.clone(), cx));
-        })
-        .child(file_badge(FileKind::PowerPoint, DECK_ICON))
-        .child(div().flex_1().min_w_0().truncate().child(file.name.clone()))
-        .into_any_element()
+        .button_named(name)
 }
 
 /// A switch with its label.
@@ -993,6 +1077,13 @@ impl Shown {
 impl Render for SharePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_keyboard(window);
+        // `Covers` gives the keyboard to the panel until the files are drawn.
+        if let Some((picker, _)) = &self.cloud_picker {
+            let files = picker.read(cx).focus_handle(cx);
+            if !files.contains_focused(window, cx) {
+                window.focus(&files, cx);
+            }
+        }
         let shown = {
             let state = self.app.read(cx);
             state.call.as_ref().map(|call| Shown::of(self, &call.model))
@@ -1032,6 +1123,8 @@ impl Render for SharePanel {
                     .aria_label(tr("calls.chrome.share"))
                     .child(self.sources(&shown, cx))
                     .child(self.preview(&shown, cx))
+                    // Inside the panel, which else takes the keyboard back.
+                    .children(self.cloud_picker.as_ref().map(|(picker, _)| picker.clone()))
                     .focus_trap("call-share-keyboard", &self.focus),
             )
     }

@@ -3,7 +3,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use teams_core::{DriveEntry, FileKind};
 
-use super::file_badge::file_badge;
+use app_ui_kit::file_badge::file_badge;
+
 use super::widgets::icon;
 use crate::{format, theme};
 

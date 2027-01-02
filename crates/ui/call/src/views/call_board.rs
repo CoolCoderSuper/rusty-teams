@@ -1,11 +1,15 @@
 //! The shared whiteboard on the stage of the call window, as Teams shows it: the board's own page,
 //! ready to draw on.
 
+use app_ui_kit::spoken::read_news;
 use app_viewers::views::web_board::{WebBoard, WebBoardEvent};
+use gpui_kit::component::v_flex;
 use gpui_kit::*;
 use state::call::board::{SharedBoard, shared_board_page};
 
 use crate::app_state::AppState;
+use crate::i18n::tr_with;
+use crate::theme;
 
 const STAGE_RADIUS: f32 = 12.;
 
@@ -115,7 +119,8 @@ impl BoardView {
 }
 
 impl Render for BoardView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let upload = self.app.read(cx).deck_upload(&self.session_id);
         div()
             .id("call-board")
             .debug_selector(|| "call-board".into())
@@ -124,6 +129,32 @@ impl Render for BoardView {
             .h_full()
             .rounded(px(STAGE_RADIUS))
             .overflow_hidden()
+            .relative()
             .child(self.page.clone())
+            .children(upload.map(|(name, percent)| upload_words(name, percent)))
     }
+}
+
+/// Below the spinner of the page.
+fn upload_words(name: String, percent: u8) -> impl IntoElement {
+    let words = tr_with(
+        "attachments.uploading",
+        &[("percent", &percent.to_string())],
+    );
+    v_flex()
+        .absolute()
+        .left_0()
+        .right_0()
+        .top(relative(0.5))
+        .pt(px(32.))
+        .px(px(16.))
+        .gap(px(4.))
+        .items_center()
+        .text_size(theme::text_body())
+        .child(div().max_w_full().truncate().child(name))
+        .child(
+            read_news("call-deck-upload", words)
+                .text_size(theme::text_label())
+                .text_color(theme::text_muted()),
+        )
 }

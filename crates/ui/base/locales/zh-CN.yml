@@ -1005,6 +1005,8 @@ calls:
     whiteboard: "Microsoft Whiteboard"
     whiteboard_detail: "在白板上协同工作。"
     decks: "PowerPoint Live"
+    browse_onedrive: "浏览 OneDrive"
+    browse_computer: "浏览我的计算机"
   breakout:
     assign_managers: "分配演示者管理会议室"
     no_invited_presenters: "受邀人员中没有演示者。只有演示者可以管理会议室。"

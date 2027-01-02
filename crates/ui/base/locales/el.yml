@@ -1005,6 +1005,8 @@ calls:
     whiteboard: "Microsoft Whiteboard"
     whiteboard_detail: "Συνεργαστείτε σε έναν πίνακα."
     decks: "PowerPoint Live"
+    browse_onedrive: "Αναζήτηση στο OneDrive"
+    browse_computer: "Αναζήτηση στον υπολογιστή μου"
   breakout:
     assign_managers: "Ανάθεση διαχείρισης αιθουσών σε παρουσιαστές"
     no_invited_presenters: "Κανείς από τους προσκεκλημένους δεν είναι παρουσιαστής. Μόνο οι παρουσιαστές μπορούν να διαχειρίζονται αίθουσες."

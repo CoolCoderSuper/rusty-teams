@@ -1005,6 +1005,8 @@ calls:
     whiteboard: "Microsoft Whiteboard"
     whiteboard_detail: "Trabalhe junto em um quadro branco."
     decks: "PowerPoint Live"
+    browse_onedrive: "Procurar no OneDrive"
+    browse_computer: "Procurar no computador"
   breakout:
     assign_managers: "Atribuir apresentadores para gerenciar salas"
     no_invited_presenters: "Nenhuma pessoa convidada é apresentadora. Somente apresentadores podem gerenciar salas."

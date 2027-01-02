@@ -3,6 +3,7 @@ use std::time::Duration;
 use app_ui_kit::key_stops::StopScroll;
 use app_ui_kit::list_cursor::TabStop as _;
 use app_ui_kit::spoken::{SpokenControl as _, joined};
+use app_widgets::views::cloud_picker::{CloudPicker, CloudPickerEvent, Picks};
 use chrono::{DateTime, Utc};
 use gpui_kit::component::fluent::{
     MENU_ICON_LABEL_GAP, MENU_ITEM_GAP, MENU_ITEM_HEIGHT, MENU_ITEM_PADDING_X, MENU_LIST_PADDING,
@@ -16,7 +17,6 @@ use gpui_kit::*;
 use teams_core::substrate_search::SearchSession;
 use teams_core::{CloudFile, FileKind, FileReference};
 
-use super::cloud_picker::{CloudPicker, CloudPickerEvent};
 use super::{COMPOSER_BUTTON_SIZE, COMPOSER_ICON_SIZE, Composer};
 use crate::active_locale::localized_input;
 use crate::i18n::{tr, tr_with};
@@ -415,7 +415,7 @@ impl Composer {
     fn open_cloud_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_attach_menu(window, cx);
         let app = self.app.clone();
-        let picker = cx.new(|cx| CloudPicker::new(app, cx));
+        let picker = cx.new(|cx| CloudPicker::new(app, Picks::Files, cx));
         let subscription = cx.subscribe_in(
             &picker,
             window,

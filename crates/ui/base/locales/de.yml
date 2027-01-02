@@ -1005,6 +1005,8 @@ calls:
     whiteboard: "Microsoft Whiteboard"
     whiteboard_detail: "Gemeinsam an einem Whiteboard arbeiten."
     decks: "PowerPoint Live"
+    browse_onedrive: "OneDrive durchsuchen"
+    browse_computer: "Auf dem Computer suchen"
   breakout:
     assign_managers: "Referenten zum Verwalten der Räume zuweisen"
     no_invited_presenters: "Keine der eingeladenen Personen ist Referent. Nur Referenten können Räume verwalten."

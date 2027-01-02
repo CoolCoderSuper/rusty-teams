@@ -1005,6 +1005,8 @@ calls:
     whiteboard: "Microsoft Whiteboard"
     whiteboard_detail: "Work together on a whiteboard."
     decks: "PowerPoint Live"
+    browse_onedrive: "Browse OneDrive"
+    browse_computer: "Browse my computer"
   breakout:
     assign_managers: "Assign presenters to manage rooms"
     no_invited_presenters: "Nobody invited is a presenter. Only presenters can manage rooms."

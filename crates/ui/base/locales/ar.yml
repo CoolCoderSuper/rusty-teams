@@ -1005,6 +1005,8 @@ calls:
     whiteboard: "Microsoft Whiteboard"
     whiteboard_detail: "اعملوا معاً على لوح معلومات."
     decks: "PowerPoint مباشر"
+    browse_onedrive: "استعراض OneDrive"
+    browse_computer: "استعراض جهاز الكمبيوتر"
   breakout:
     assign_managers: "تعيين مقدّمين لإدارة الغرف"
     no_invited_presenters: "لا يوجد مقدّم بين المدعوين. يمكن للمقدّمين فقط إدارة الغرف."

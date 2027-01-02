@@ -1,5 +1,6 @@
 //! A PowerPoint file of the user for everybody in the meeting: PowerPoint Live.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use app_base::task_dialog::deck_page::{DeckPage, SCRIPT, Together};
@@ -14,12 +15,16 @@ use graph::Deck;
 use serde_json::Value;
 use session::{App, Scope, Session};
 pub use teams_core::FileKind;
+use tokio::sync::{mpsc, watch};
 
 use crate::app_state::AppState;
 use crate::backend::Engine;
 use crate::call::board::{BoardPage, SharedBoard};
 use crate::runtime;
 use crate::task_dialog::fetch_identity;
+
+/// PowerPoint Live takes no larger file.
+const MAX_BYTES: u64 = 2048 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct Decks {
@@ -37,12 +42,33 @@ pub struct Decks {
 #[derive(Debug)]
 pub struct OwnDeck {
     call_id: u64,
-    file: CloudFile,
+    /// Empty while a file from this computer is on its way to OneDrive.
+    file: watch::Receiver<Option<CloudFile>>,
+    upload: Option<Upload>,
     /// New for each share, also of the same file.
     content_id: String,
     /// The session of somebody else that was on the stage before.
     replaces: Option<String>,
     details: OnceLock<Deck>,
+}
+
+#[derive(Debug)]
+struct Upload {
+    name: String,
+    percent: watch::Receiver<u8>,
+}
+
+impl OwnDeck {
+    fn file(&self) -> Option<CloudFile> {
+        self.file.borrow().clone()
+    }
+
+    /// `None` when the upload failed.
+    async fn uploaded(&self) -> Option<CloudFile> {
+        let mut file = self.file.clone();
+        let uploaded = file.wait_for(Option::is_some).await.ok()?.clone();
+        uploaded
+    }
 }
 
 impl PartialEq for OwnDeck {
@@ -64,6 +90,41 @@ fn can_be_shared(file: &CloudFile) -> bool {
     FileKind::from_name(&file.name) == FileKind::PowerPoint
         && file.drive_id.is_some()
         && file.item_id.is_some()
+}
+
+/// A channel meeting has its files in the channel, every other one in the chat files of the user.
+async fn upload_deck(
+    engine: &Engine,
+    thread_id: &str,
+    path: &Path,
+    progress: impl Fn(u8) + Send + Sync,
+) -> teams_core::Result<Option<CloudFile>> {
+    let Some(name) = path.file_name().map(|name| name.to_string_lossy()) else {
+        return Ok(None);
+    };
+    let size = tokio::fs::metadata(path).await.map_or(0, |file| file.len());
+    if size == 0 || size > MAX_BYTES {
+        return Ok(None);
+    }
+    let Ok(bytes) = tokio::fs::read(path).await else {
+        return Ok(None);
+    };
+    let uploaded = engine
+        .upload_attachment_file(thread_id, &name, &bytes, progress)
+        .await?;
+    if uploaded.home_drive {
+        // The meeting's organization cannot read it there.
+        engine.discard_attachment(&uploaded).await?;
+        return Ok(None);
+    }
+    Ok(Some(CloudFile {
+        name: uploaded.name,
+        size,
+        web_url: uploaded.web_url,
+        drive_id: Some(uploaded.drive_id),
+        item_id: Some(uploaded.item_id),
+        last_opened: None,
+    }))
 }
 
 fn demo_decks() -> Vec<CloudFile> {
@@ -114,6 +175,71 @@ impl AppState {
     }
 
     pub fn share_deck(&mut self, file: CloudFile, cx: &mut Context<Self>) {
+        if can_be_shared(&file) {
+            self.show_own_deck(watch::channel(Some(file)).1, None, cx);
+        }
+    }
+
+    /// Uploads a file from this computer first.
+    pub fn share_local_deck(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let name = path.file_name().map(|name| name.to_string_lossy());
+        let name = name.unwrap_or_default().into_owned();
+        let thread_id = (self.call.as_ref())
+            .and_then(|call| Some(call.meeting_target.as_ref()?.thread_id.clone()));
+        let access = self.engine.clone().zip(thread_id);
+        let is_deck = FileKind::from_name(&name) == FileKind::PowerPoint;
+        let Some((engine, thread_id)) = access.filter(|_| is_deck) else {
+            self.set_call_share_menu(false, cx);
+            self.raise_notice(tr(DECK_SHARE_FAILED_NOTICE), None, cx);
+            return;
+        };
+        let (arrived, file) = watch::channel(None);
+        let (told, percent) = watch::channel(0);
+        let (moved, mut moves) = mpsc::unbounded_channel();
+        let (_, running) = runtime::spawn_abortable(async move {
+            let progress = move |now: u8| {
+                told.send_replace(now);
+                let _ = moved.send(());
+            };
+            match upload_deck(&engine, &thread_id, &path, progress).await {
+                Ok(file) => {
+                    arrived.send_replace(file);
+                }
+                Err(error) => log::warn!("the upload of a deck failed: {error}"),
+            }
+        });
+        let upload = Upload { name, percent };
+        self.show_own_deck(file, Some(upload), cx);
+        let content_id = self.own_deck().map(|deck| deck.content_id.clone());
+        cx.spawn(async move |this, cx| {
+            while moves.recv().await.is_some() {
+                let goes_on = this.update(cx, |state, cx| {
+                    cx.notify();
+                    (content_id.as_deref()).is_some_and(|id| state.deck_upload(id).is_some())
+                });
+                if !goes_on.unwrap_or(false) {
+                    running.abort();
+                }
+            }
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    /// The name of the file that is still on its way to OneDrive, with the percent that are there.
+    pub fn deck_upload(&self, content_id: &str) -> Option<(String, u8)> {
+        let deck = self.own_deck()?;
+        let upload = deck.upload.as_ref()?;
+        let waits = deck.content_id == content_id && deck.file.borrow().is_none();
+        waits.then(|| (upload.name.clone(), *upload.percent.borrow()))
+    }
+
+    fn show_own_deck(
+        &mut self,
+        file: watch::Receiver<Option<CloudFile>>,
+        upload: Option<Upload>,
+        cx: &mut Context<Self>,
+    ) {
         self.set_call_share_menu(false, cx);
         let Some(call) = self.call.as_ref().filter(|_| self.can_share_deck()) else {
             return;
@@ -121,6 +247,7 @@ impl AppState {
         self.decks.shown = Some(Arc::new(OwnDeck {
             call_id: call.id,
             file,
+            upload,
             content_id: uuid::Uuid::new_v4().to_string(),
             replaces: (call.model.whiteboard.as_ref()).map(|share| share.session_id.clone()),
             details: OnceLock::new(),
@@ -146,7 +273,7 @@ impl AppState {
         }
         Some(SharedBoard {
             session_id: deck.content_id.clone(),
-            url: deck.file.web_url.clone(),
+            url: deck.file().map(|file| file.web_url).unwrap_or_default(),
             pass_through: None,
             app_id: None,
             is_own: true,
@@ -189,7 +316,10 @@ impl AppState {
         let Some(details) = deck.details.get().filter(|_| !self.decks.is_told) else {
             return;
         };
-        let deck = stage_deck(deck, details, picture);
+        let Some(file) = deck.file() else {
+            return;
+        };
+        let deck = stage_deck(deck, file, details, picture);
         self.decks.is_told = true;
         self.send_call_command(CallCommand::ShareDeck(Box::new(deck)));
     }
@@ -246,7 +376,7 @@ impl AppState {
         let is_shared = self.decks.is_shared;
         match update {
             CallUpdate::OwnBoard(Some(share)) if self.decks.is_told => {
-                if share.url.as_deref() == Some(deck.file.web_url.as_str()) {
+                if share.url.is_some() && share.url == deck.file().map(|file| file.web_url) {
                     self.decks.is_shared = true;
                 } else if is_shared {
                     self.forget_own_deck();
@@ -259,13 +389,12 @@ impl AppState {
     }
 }
 
-fn stage_deck(own: &OwnDeck, deck: &Deck, picture: DeckPicture) -> StageDeck {
-    let file = &own.file;
+fn stage_deck(own: &OwnDeck, file: CloudFile, deck: &Deck, picture: DeckPicture) -> StageDeck {
     StageDeck {
         share_id: own.content_id.clone(),
-        item_id: file.item_id.clone().unwrap_or_default(),
+        item_id: file.item_id.unwrap_or_default(),
         name: deck.name.clone(),
-        web_url: file.web_url.clone(),
+        web_url: file.web_url,
         web_dav_url: deck.web_dav_url.clone(),
         download_url: deck.download_url.clone(),
         size: deck.size,
@@ -312,8 +441,9 @@ async fn drawn(engine: &Engine, deck: &DeckSource) -> Option<Drawn> {
             });
         }
     };
-    let (drive_id, item_id) = (deck.file.drive_id.as_ref()?, deck.file.item_id.as_ref()?);
-    let details = engine.deck(drive_id, item_id).await;
+    let file = deck.uploaded().await?;
+    let (drive_id, item_id) = (file.drive_id?, file.item_id?);
+    let details = engine.deck(&drive_id, &item_id).await;
     let details = details
         .inspect_err(|_| log::warn!("the deck could not be read"))
         .ok()?;
@@ -326,7 +456,7 @@ async fn drawn(engine: &Engine, deck: &DeckSource) -> Option<Drawn> {
         download_url: details.download_url.clone(),
         viewer_url: details.viewer_url.clone(),
         font_catalog_url: details.font_catalog_url.clone(),
-        item_id: item_id.clone(),
+        item_id,
         picture_url: None,
     })
 }
@@ -399,7 +529,7 @@ mod tests {
     use calling::{CallControl, MeetingTarget};
     use gpui_kit::{Context, Entity, TestAppContext};
 
-    use super::{DeckPicture, demo_decks};
+    use super::{DeckPicture, demo_decks, upload_deck};
     use crate::app_state::{AppState, WebViewProfile};
     use crate::call::actions::tests::{app_with_commands, live_meeting};
 
@@ -432,7 +562,7 @@ mod tests {
     fn read_file(state: &AppState) {
         let deck = state.own_deck().unwrap();
         let details = graph::Deck {
-            name: deck.file.name.clone(),
+            name: deck.file().unwrap().name,
             size: 1,
             etag: String::new(),
             download_url: "https://files.example/deck".into(),
@@ -597,6 +727,66 @@ mod tests {
             state.apply_call_update(7, board("after"), cx);
             assert!(state.deck_on_stage().is_none());
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_file_from_this_computer_stands_on_the_stage_while_it_uploads(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (app, mut control) = meeting(cx);
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name: &str| {
+            let path = folder.path().join(name);
+            std::fs::write(&path, "slides").unwrap();
+            path
+        };
+        app.update(cx, |state, cx| {
+            let store = std::sync::Arc::new(store::Store::open_in_memory().unwrap());
+            state.engine = Some(crate::app_state::failing_test_engine(store));
+            state.share_local_deck(path("notes.txt"), cx);
+            assert!(state.deck_on_stage().is_none() && state.notice.is_some());
+
+            state.share_local_deck(path("Plans.pptx"), cx);
+            let deck = state.deck_on_stage().expect("it shows at once");
+            let upload = state.deck_upload(&deck.session_id);
+            assert_eq!(upload, Some(("Plans.pptx".into(), 0)));
+            state.deck_is_ready(&deck.session_id, picture());
+            assert!(
+                !std::iter::from_fn(|| control.try_recv_command())
+                    .any(|command| matches!(command, CallCommand::ShareDeck(_)))
+            );
+            state.stop_call_share(cx);
+            assert!(state.deck_on_stage().is_none());
+            assert_eq!(state.deck_upload(&deck.session_id), None);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_upload_that_fails_gives_no_deck(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (app, _control) = meeting(cx);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("Plans.pptx");
+        std::fs::write(&path, "slides").unwrap();
+        let deck = app.update(cx, |state, cx| {
+            let store = std::sync::Arc::new(store::Store::open_in_memory().unwrap());
+            state.engine = Some(crate::app_state::failing_test_engine(store));
+            state.share_local_deck(path, cx);
+            state.own_deck().unwrap().clone()
+        });
+        let runtime = app_base::runtime::handle();
+        assert_eq!(runtime.block_on(deck.uploaded()), None);
+    }
+
+    #[test]
+    fn an_empty_file_is_not_uploaded() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("Plans.pptx");
+        std::fs::write(&path, "").unwrap();
+        let store = std::sync::Arc::new(store::Store::open_in_memory().unwrap());
+        let engine = crate::app_state::failing_test_engine(store);
+        let uploading = upload_deck(&engine, "19:meeting@thread.v2", &path, |_| {});
+        let uploaded = app_base::runtime::handle().block_on(uploading);
+        assert_eq!(uploaded.unwrap(), None);
     }
 
     #[gpui_kit::test]
