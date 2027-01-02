@@ -476,6 +476,44 @@ fn call_preview(event: &CallEvent) -> Option<&'static str> {
     }
 }
 
+/// Takes the chat's line, time and unread state in the list from its messages `records`, and says
+/// whether that changed anything. `fill_unknown`: they are its newest. A call keeps the older line
+/// but moves the chat time to the call, like Teams.
+pub fn move_chat_to(
+    store: &store::Store,
+    records: &[MessageRecord],
+    fill_unknown: bool,
+) -> store::Result<bool> {
+    let (calls, lines): (Vec<&MessageRecord>, Vec<&MessageRecord>) = records
+        .iter()
+        .filter(|record| moves_the_chat(record))
+        .partition(|record| keeps_previous_line(record));
+    let mut changed = false;
+    if let Some(newest) = lines.into_iter().max_by_key(|record| record.created_at) {
+        let preview = OwnedPreview::from_record(newest);
+        changed |= store.update_chat_preview(
+            &newest.conversation_id,
+            newest.created_at,
+            &preview.as_store(),
+            fill_unknown,
+        )?;
+        // The chat listing confirms it later; a live arrival must not wait for it.
+        if fill_unknown
+            && !preview.system
+            && store
+                .meta(crate::engine::META_USER_ID)?
+                .is_some_and(|me| preview.sender_id.as_ref() != Some(&me))
+        {
+            changed |=
+                store.mark_chat_unread_since_read(&newest.conversation_id, newest.created_at)?;
+        }
+    }
+    if let Some(call) = calls.into_iter().max_by_key(|record| record.created_at) {
+        changed |= store.touch_chat_time(&call.conversation_id, call.created_at)?;
+    }
+    Ok(changed)
+}
+
 /// Teams leaves call start and end out of the chat list line; recordings, transcripts and the
 /// audio meetings of a group chat (huddles) stay in it.
 pub(crate) fn keeps_previous_line(record: &MessageRecord) -> bool {

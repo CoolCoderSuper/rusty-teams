@@ -361,7 +361,7 @@ pub struct AppState {
     /// Bumped when a personal session is withdrawn, so an old realtime receiver cannot apply later.
     pub(crate) personal_realtime_generation: u64,
     personal_activity: Option<crate::backend::PersonalActivity>,
-    personal_sync_wake: Option<Arc<tokio::sync::Notify>>,
+    personal_sync_wake: Option<Arc<crate::personal_sync::SyncWake>>,
     pub(crate) personal_presence: crate::own_status::PersonalPresence,
     pub(crate) status_changes: crate::own_status::StatusChanges,
     /// Receipts awaiting the personal transport; retried on the next open or session reconnect.
@@ -3010,7 +3010,7 @@ impl AppState {
                     {
                         let _ = this.update(cx, |state, _| {
                             if let Some(wake) = &state.personal_sync_wake {
-                                wake.notify_one();
+                                wake.for_message(&message);
                             }
                         });
                     }
@@ -3020,7 +3020,7 @@ impl AppState {
                         if status.kind == StatusKind::MessageLoss {
                             let _ = this.update(cx, |state, _| {
                                 if let Some(wake) = &state.personal_sync_wake {
-                                    wake.notify_one();
+                                    wake.after_loss();
                                 }
                             });
                         }

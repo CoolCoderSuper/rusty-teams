@@ -19,7 +19,6 @@ use crate::links::LinkPreview;
 use crate::mapping::{flatten_thread, message_record};
 use crate::people::{DirectoryCache, MentionCache};
 use crate::presence::Presence;
-use crate::preview::OwnedPreview;
 use crate::receipts::ReceiptCache;
 use crate::remote::{Remote, RemotePage};
 use crate::roster_event::thread_activity_record;
@@ -1193,44 +1192,12 @@ impl<R: Remote> SyncEngine<R> {
         self.copy_stored_names(conversation_id, records)
     }
 
-    /// A call keeps the older line but moves the chat time to the call, like Teams.
     pub(crate) fn update_chat_preview(
         &self,
         records: &[MessageRecord],
         fill_unknown: bool,
     ) -> Result<()> {
-        let (calls, lines): (Vec<&MessageRecord>, Vec<&MessageRecord>) = records
-            .iter()
-            .filter(|record| crate::preview::moves_the_chat(record))
-            .partition(|record| crate::preview::keeps_previous_line(record));
-        let mut changed = false;
-        if let Some(newest) = lines.into_iter().max_by_key(|record| record.created_at) {
-            let preview = OwnedPreview::from_record(newest);
-            changed |= self.store.update_chat_preview(
-                &newest.conversation_id,
-                newest.created_at,
-                &preview.as_store(),
-                fill_unknown,
-            )?;
-            // The chat listing confirms it later; a live arrival must not wait for it.
-            if fill_unknown
-                && !preview.system
-                && self
-                    .store
-                    .meta(META_USER_ID)?
-                    .is_some_and(|me| preview.sender_id.as_ref() != Some(&me))
-            {
-                changed |= self
-                    .store
-                    .mark_chat_unread_since_read(&newest.conversation_id, newest.created_at)?;
-            }
-        }
-        if let Some(call) = calls.into_iter().max_by_key(|record| record.created_at) {
-            changed |= self
-                .store
-                .touch_chat_time(&call.conversation_id, call.created_at)?;
-        }
-        if changed {
+        if crate::preview::move_chat_to(&self.store, records, fill_unknown)? {
             self.preview_changed.store(true, Ordering::SeqCst);
         }
         Ok(())

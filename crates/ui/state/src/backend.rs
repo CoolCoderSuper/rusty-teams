@@ -205,7 +205,7 @@ pub enum BackendEvent {
     PersonalSession(Session),
     /// What a personal account tells others about the user's presence.
     PersonalActivity(PersonalActivity),
-    PersonalSyncWake(Arc<tokio::sync::Notify>),
+    PersonalSyncWake(Arc<crate::personal_sync::SyncWake>),
 }
 
 #[derive(Clone)]
@@ -717,7 +717,7 @@ async fn supervise(
 ) {
     let _ = events.send(BackendEvent::Connection(ConnectionState::Connecting));
     if matches!(context, TeamsContext::Personal) {
-        let sync_wake = Arc::new(tokio::sync::Notify::new());
+        let sync_wake = Arc::new(crate::personal_sync::SyncWake::default());
         let _ = events.send(BackendEvent::PersonalActivity(PersonalActivity {
             activity,
             presence,

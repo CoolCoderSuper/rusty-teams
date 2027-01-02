@@ -37,6 +37,9 @@ const COLD_START_RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(4),
 ];
 const REALTIME_WAKE_DEBOUNCE: Duration = Duration::from_millis(250);
+/// Seen in #2489: a group of 29 was listed at once, one of 78 was not.
+const LARGE_GROUP_MEMBERS: usize = 30;
+const LARGE_GROUPS_READ: usize = 10;
 const FOLDERS_SYNC_INTERVAL: Duration = Duration::from_secs(60);
 /// Same budget as the Linux/macOS browser start: a page that is not ready yet is not a logout.
 const PERSONAL_UNVERIFIED_WAIT: Duration = Duration::from_secs(20);
@@ -106,6 +109,59 @@ impl Drop for InFlightGuard {
 }
 const META_ACTIVITY_FEED: &str = "activity_feed";
 const ACTIVITY_SYNC_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Starts a pass, and names the chats it has to read whatever the chat list says: the server lists
+/// the newest message of a large group hours late (#2489).
+#[derive(Default)]
+pub struct SyncWake {
+    notify: tokio::sync::Notify,
+    news: Mutex<LiveNews>,
+}
+
+#[derive(Default)]
+struct LiveNews {
+    chats: HashSet<String>,
+    lost: bool,
+}
+
+impl SyncWake {
+    pub(crate) fn for_message(&self, message: &chatsvc::MessageEvent) {
+        let has_message = matches!(
+            message.kind,
+            chatsvc::EventKind::NewMessage | chatsvc::EventKind::MessageUpdate
+        );
+        if let Some(chat_id) = message.conversation_id.clone().filter(|_| has_message) {
+            self.news().chats.insert(chat_id);
+        }
+        self.notify.notify_one();
+    }
+
+    /// Live messages were lost, and nobody knows of which chats.
+    pub(crate) fn after_loss(&self) {
+        self.news().lost = true;
+        self.notify.notify_one();
+    }
+
+    fn news(&self) -> std::sync::MutexGuard<'_, LiveNews> {
+        self.news.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn take_news(&self) -> LiveNews {
+        std::mem::take(&mut *self.news())
+    }
+}
+
+/// The large groups that wrote last: the chat list does not tell what was lost in them.
+fn large_groups(chats: &[store::ChatRecord]) -> impl Iterator<Item = String> + use<> {
+    let mut large: Vec<_> = chats
+        .iter()
+        .filter(|chat| chat.members.len() >= LARGE_GROUP_MEMBERS)
+        .map(|chat| (chat.last_message_at, chat.id.clone()))
+        .collect();
+    large.sort_by(|one, other| other.cmp(one));
+    large.truncate(LARGE_GROUPS_READ);
+    large.into_iter().map(|(_, chat_id)| chat_id)
+}
 
 #[derive(Default)]
 struct ActivitySyncState {
@@ -457,12 +513,12 @@ pub(crate) fn my_display_name(store: &Store) -> String {
 /// missing until then.
 async fn next_pass_due(
     wakes: &mut tokio::sync::broadcast::Receiver<crate::wake::WakeEvent>,
-    sync_wake: &tokio::sync::Notify,
+    sync_wake: &SyncWake,
     events: &EventSender,
 ) {
     tokio::select! {
         () = tokio::time::sleep(SYNC_INTERVAL) => {}
-        () = sync_wake.notified() => tokio::time::sleep(REALTIME_WAKE_DEBOUNCE).await,
+        () = sync_wake.notify.notified() => tokio::time::sleep(REALTIME_WAKE_DEBOUNCE).await,
         Some(_) = crate::wake::next(wakes) => {
             let _ = events.send(BackendEvent::MayHaveMissed);
         }
@@ -474,7 +530,7 @@ pub(crate) async fn supervise_personal(
     transport: Arc<dyn Transport>,
     events: EventSender,
     expected_personal_account: Option<String>,
-    sync_wake: Arc<tokio::sync::Notify>,
+    sync_wake: Arc<SyncWake>,
 ) {
     let _ = events.send(BackendEvent::Connection(ConnectionState::Connecting));
     let mut wakes = crate::wake::subscribe();
@@ -628,7 +684,11 @@ pub(crate) async fn supervise_personal(
                     break;
                 }
             }
-            match sync_once(&session, &beside, &lanes, &store, &events, &mut cache).await {
+            match sync_once(
+                &session, &beside, &lanes, &store, &events, &sync_wake, &mut cache,
+            )
+            .await
+            {
                 Ok(()) => {
                     if std::mem::take(&mut first_pass) {
                         events.record(format!(
@@ -753,6 +813,7 @@ async fn sync_once(
     lanes: &Lanes,
     store: &Arc<Store>,
     events: &EventSender,
+    sync_wake: &SyncWake,
     cache: &mut SyncCache,
 ) -> chatsvc::Result<()> {
     let mute_snapshot = session.extension::<PersonalMutePending>().snapshot();
@@ -924,6 +985,13 @@ async fn sync_once(
         cache.read_up_to.clear();
     }
     let mut to_read = chats_to_read(store);
+    let LiveNews {
+        chats: mut announced,
+        lost,
+    } = sync_wake.take_news();
+    if lost {
+        announced.extend(large_groups(&chats));
+    }
     let refresh: HashSet<_> = chats
         .iter()
         .filter(|chat| {
@@ -932,10 +1000,15 @@ async fn sync_once(
                 .read_failures
                 .get(&chat.id)
                 .is_some_and(|failure| failure.waits(&last_message, failure.at.elapsed()));
-            !waits
-                && (to_read.contains(&chat.id)
-                    || cache.read_up_to.get(&chat.id) != Some(&last_message)
-                        && chat_needs_messages(stored.get(store, &chat.id).as_ref(), store, chat))
+            announced.contains(&chat.id)
+                || !waits
+                    && (to_read.contains(&chat.id)
+                        || cache.read_up_to.get(&chat.id) != Some(&last_message)
+                            && chat_needs_messages(
+                                stored.get(store, &chat.id).as_ref(),
+                                store,
+                                chat,
+                            ))
         })
         .map(|chat| chat.id.clone())
         .collect();
@@ -1948,6 +2021,9 @@ async fn fetch_changed_messages(
         .filter(|chat| refresh.contains(&chat.id))
         .collect();
     wanted.sort_by_key(|chat| std::cmp::Reverse(chat.last_message_at));
+    let listed: HashMap<&str, _> = (wanted.iter())
+        .map(|chat| (chat.id.as_str(), chat.last_message_at))
+        .collect();
     let wanted: Vec<String> = wanted.into_iter().map(|chat| chat.id.clone()).collect();
     let mut progress = show_progress.then(|| ProgressReport::new(events.clone(), wanted.len()));
     let mut answers = std::pin::pin!(on_lanes(lanes, wanted, async |lane, chat_id: String| {
@@ -2006,6 +2082,13 @@ async fn fetch_changed_messages(
                     ));
                     continue;
                 }
+            }
+            if newest > listed.get(chat_id.as_str()).copied().flatten() {
+                changed |=
+                    teams_core::move_chat_to(store, &records, true).unwrap_or_else(|error| {
+                        log::warn!("personal chat not moved to its newest message: {error}");
+                        false
+                    });
             }
             let _ = events.send(BackendEvent::Core(CoreEvent::MessagesChanged {
                 conversation_id: chat_id.clone(),
@@ -3284,7 +3367,7 @@ mod tests {
     async fn a_wake_from_sleep_starts_the_next_pass_at_once() {
         let (events, mut receiver) = EventSender::test_channel();
         let (sender, mut wakes) = tokio::sync::broadcast::channel(4);
-        let sync_wake = tokio::sync::Notify::new();
+        let sync_wake = SyncWake::default();
         let started = tokio::time::Instant::now();
         next_pass_due(&mut wakes, &sync_wake, &events).await;
         assert_eq!(started.elapsed(), SYNC_INTERVAL);
@@ -4461,6 +4544,155 @@ mod tests {
 
         let result = unresolved_member_ids(&store, &cached, &retry_after, now, 1);
         assert_eq!(result, vec!["pending-1".to_owned()]);
+    }
+
+    /// Answers like the server does for a large group (#2489): the list still names the message of
+    /// 10:00, the chat has one of 12:00.
+    struct LateList;
+
+    impl LateList {
+        fn message(id: u32, hour: u32) -> Value {
+            let at = format!("2026-12-01T{hour}:00:00.000Z");
+            json!({
+                "id": id.to_string(),
+                "messagetype": "RichText/Html",
+                "contenttype": "text",
+                "content": format!("<p>at {hour}</p>"),
+                "from": "https://teams.live.com/api/chatsvc/consumer/v1/users/ME/contacts/8:live:ana",
+                "imdisplayname": "Ana",
+                "composetime": at,
+                "originalarrivaltime": at,
+                "properties": {},
+                "conversationid": LARGE_GROUP,
+            })
+        }
+
+        fn body(call: &str) -> Value {
+            if call.contains("/messages") {
+                json!({"messages": [Self::message(2, 12), Self::message(1, 10)], "_metadata": {}})
+            } else if call.contains("/users/ME/conversations") {
+                json!({"conversations": [{
+                    "id": LARGE_GROUP,
+                    "threadProperties": {"topic": "Choir", "threadType": "chat"},
+                    "properties": {},
+                    "lastMessage": Self::message(1, 10),
+                }], "_metadata": {}})
+            } else {
+                json!({})
+            }
+        }
+    }
+
+    const LARGE_GROUP: &str = "19:choir@thread.v2";
+
+    impl Transport for LateList {
+        fn check(&self) -> session::BoxFuture<'_, session::Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn open(
+            &self,
+            _: session::App,
+            events: bool,
+        ) -> session::BoxFuture<'_, session::Result<Option<session::OpenedTab>>> {
+            let mut tab = session::TabChannel::new(events);
+            Box::pin(async move {
+                tokio::spawn(async move {
+                    while let Some(call) = tab.commands.recv().await {
+                        let body = Self::body(&call.params.to_string());
+                        let answer = json!({"status": 200, "body": body});
+                        call.respond(Ok(json!({"result": {"value": answer}})));
+                    }
+                });
+                Ok(Some((tab.control, tab.events)))
+            })
+        }
+
+        fn wake(&self, _: session::App) -> session::BoxFuture<'_, session::Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn diagnose(
+            &self,
+            _: &'static [session::App],
+        ) -> session::BoxFuture<'_, session::Result<session::Diagnosis>> {
+            Box::pin(async { Ok(session::Diagnosis::default()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_live_message_moves_a_chat_that_the_server_lists_late() {
+        let session = Session::with_transport(Arc::new(LateList), SessionConfig::for_personal())
+            .await
+            .unwrap();
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        store.set_meta(META_USER_ID, "live:me").unwrap();
+        let (events, _receiver) = EventSender::test_channel();
+        let (beside, lanes) = (Beside::new(&session), lanes(&session));
+        let (wake, mut cache) = (SyncWake::default(), SyncCache::default());
+        let at = |hour: u32| {
+            DateTime::parse_from_rfc3339(&format!("2026-12-01T{hour}:00:00Z"))
+                .unwrap()
+                .to_utc()
+        };
+        // Read until the message that the list names.
+        let listed = ChatRecord {
+            id: LARGE_GROUP.into(),
+            kind: "group".into(),
+            title: "Choir".into(),
+            last_message_at: Some(at(10)),
+            last_read_at: Some(at(10)),
+            last_message_preview: Some("at 10".into()),
+            preview_at: Some(at(10)),
+            ..ChatRecord::default()
+        };
+        store.upsert_chats(std::slice::from_ref(&listed)).unwrap();
+        cache
+            .read_up_to
+            .insert(LARGE_GROUP.into(), last_message_of(&listed));
+        cache.read_up_to_since = Some(Instant::now());
+
+        let mut pass = async || {
+            sync_once(
+                &session, &beside, &lanes, &store, &events, &wake, &mut cache,
+            )
+            .await
+            .unwrap();
+            store.chat(LARGE_GROUP).unwrap().unwrap()
+        };
+        let quiet = pass().await;
+        assert_eq!(quiet.last_message_at, Some(at(10)));
+        assert!(!quiet.unread);
+
+        wake.for_message(&chatsvc::MessageEvent {
+            resource_type: "NewMessage".into(),
+            kind: chatsvc::EventKind::NewMessage,
+            conversation_id: Some(LARGE_GROUP.into()),
+            message_id: Some("2".into()),
+            received_at: Utc::now(),
+        });
+        // The second pass: the late list does not take it back.
+        for _ in 0..2 {
+            let moved = pass().await;
+            assert_eq!(moved.last_message_at, Some(at(12)));
+            assert_eq!(moved.last_message_preview.as_deref(), Some("at 12"));
+            assert!(moved.unread);
+        }
+    }
+
+    #[test]
+    fn lost_messages_are_looked_for_in_the_large_groups_that_wrote_last() {
+        let group = |id: usize, members: usize| ChatRecord {
+            id: id.to_string(),
+            last_message_at: DateTime::from_timestamp(id as i64, 0),
+            members: vec![MemberRecord::default(); members],
+            ..ChatRecord::default()
+        };
+        let mut chats: Vec<_> = (0..12).map(|id| group(id, 78)).collect();
+        chats.push(group(20, 29));
+        let read: Vec<_> = large_groups(&chats).collect();
+        assert_eq!(read.len(), LARGE_GROUPS_READ);
+        assert_eq!(read[0], "11");
     }
 
     /// Each new connection keeps the page from getting light for another minute.
