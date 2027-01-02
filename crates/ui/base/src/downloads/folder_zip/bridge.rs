@@ -387,7 +387,12 @@ pub async fn download_folder_zip_with_stopping<S: FolderZipSource>(
                     Err(FolderZipBridgeError::Local(local))
                 }
             }
-            _ => Err(FolderZipBridgeError::Local(local)),
+            // The writer can notice the cancellation before the pump, which then only sees that the
+            // writer is gone.
+            Err(_) if local.kind() == io::ErrorKind::Interrupted => {
+                Err(FolderZipBridgeError::Cancelled)
+            }
+            Err(_) => Err(FolderZipBridgeError::Local(local)),
         },
         Err(_) => Err(FolderZipBridgeError::Worker),
     }
