@@ -1,5 +1,6 @@
 use chatsvc::app_bar::{
-    ACTIVITY_APP_ID, CALENDAR_APP_ID, CALLS_APP_ID, CHAT_APP_ID, CHAT_COMBINED_APP_ID, TEAMS_APP_ID,
+    ACTIVITY_APP_ID, CALENDAR_APP_ID, CALENDAR_M365_APP_ID, CALLS_APP_ID, CHAT_APP_ID,
+    CHAT_COMBINED_APP_ID, TEAMS_APP_ID,
 };
 use chatsvc::{ChatApp, PersonalApp, PinnedApp};
 
@@ -23,7 +24,9 @@ fn rail_key_for_app_id(app_id: &str) -> Option<&'static str> {
         Some("chat")
     } else if app_id.eq_ignore_ascii_case(TEAMS_APP_ID) {
         Some("teams")
-    } else if app_id.eq_ignore_ascii_case(CALENDAR_APP_ID) {
+    } else if app_id.eq_ignore_ascii_case(CALENDAR_APP_ID)
+        || app_id.eq_ignore_ascii_case(CALENDAR_M365_APP_ID)
+    {
         Some("calendar")
     } else if app_id.eq_ignore_ascii_case(CALLS_APP_ID) {
         Some("calls")
@@ -333,6 +336,15 @@ mod tests {
         assert_eq!(
             merge_rail_order(None, &account).as_deref(),
             Some("chat,activity,teams,calendar,calls,agents")
+        );
+    }
+
+    #[test]
+    fn the_newer_calendar_app_places_the_calendar() {
+        let account = pinned(&[CALENDAR_M365_APP_ID, ACTIVITY_APP_ID, CALENDAR_APP_ID]);
+        assert_eq!(
+            merge_rail_order(None, &account).as_deref(),
+            Some("calendar,chat,teams,activity,calls,agents")
         );
     }
 

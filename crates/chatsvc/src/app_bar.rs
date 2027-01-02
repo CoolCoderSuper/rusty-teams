@@ -9,6 +9,8 @@ pub const CHAT_APP_ID: &str = "86fcd49b-61a2-4701-b771-54728cd291fb";
 pub const CHAT_COMBINED_APP_ID: &str = "3b64df9d-7e97-4d9c-ac5c-2e0a5d8e6f40";
 pub const TEAMS_APP_ID: &str = "2a84919f-59d8-4441-a975-2a8c2643b741";
 pub const CALENDAR_APP_ID: &str = "ef56c0de-36fc-4ef8-b417-3d82ba9d073c";
+/// Microsoft's newer calendar, an app of its own. Teams shows only one of the two.
+pub const CALENDAR_M365_APP_ID: &str = "5966c135-e05f-4ce0-81e0-e138fe8e9583";
 pub const CALLS_APP_ID: &str = "20c3440d-c67e-4420-9f80-0e50c39693df";
 pub const FILES_APP_ID: &str = "5af6a76b-40fc-4ba1-af29-8f49b08e44fd";
 
@@ -178,6 +180,9 @@ pub fn parse_personal_apps(body: &Value) -> Result<Vec<PersonalApp>> {
         let Some(id) = non_empty_str(entry, "id").or_else(|| non_empty_str(entry, "appId")) else {
             continue;
         };
+        if id.eq_ignore_ascii_case(CALENDAR_M365_APP_ID) {
+            continue;
+        }
         let Some(definition) = by_id(id).filter(|it| it["isCoreApp"] != true) else {
             continue;
         };
@@ -347,12 +352,14 @@ mod tests {
                 "c": app("team-only", "Team only", "staticTabs", "Team"),
                 "d": app("gone", "Gone", "staticTabs", "Personal"),
                 "e": app("wiki", "Wiki", "staticTabs", "Team"),
-                "f": core
+                "f": core,
+                "g": app(CALENDAR_M365_APP_ID, "Calendar", "staticTabs", "Personal")
             },
             "userEntitlements": {"user-1": [
                 {"id": "tasks", "state": "Installed"},
                 {"id": "POLLS", "state": "AdminPreInstalled"},
                 {"id": "team-only", "state": "Installed"},
+                {"id": CALENDAR_M365_APP_ID, "state": "InstalledAndPermanent"},
                 {"id": "gone", "state": "Uninstalled"},
                 {"id": "wiki", "state": "Installed", "isAppBarPinned": true, "appBarOrder": 6},
                 {"id": CHAT_APP_ID, "state": "Installed", "isAppBarPinned": true, "appBarOrder": 1}
