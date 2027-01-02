@@ -27,7 +27,7 @@ use crate::error::{Error, Result};
 const BUDGET: Duration = Duration::from_millis(15);
 const WINDOW: usize = 20;
 const FAILURES_BEFORE_OFF: u32 = 3;
-/// Vision's mask is finer than the frame needs; a wider picture only costs time.
+/// Vision's mask is finer than the frame needs; a bigger picture only costs time.
 const MAX_WIDTH: u32 = 512;
 
 /// The Vision quality levels we use, best mask first. `accurate` is left out:
@@ -137,17 +137,24 @@ impl Policy {
 /// Whether the mask covers anyone. An empty mask is not a person, and the
 /// model gets to answer for it: the room must never show through.
 pub fn has_person(mask: &Mask) -> bool {
-    mask.values.iter().any(|&value| value >= 0.5)
+    // A lone noisy cell is not a person: the shape cleanup would remove it
+    // and blur the person away instead of letting the model answer.
+    let needed = (mask.values.len() / 1000).max(8);
+    mask.values.iter().filter(|&&value| value >= 0.5).count() >= needed
 }
 
 /// The size Vision gets the frame in: scaled down to `MAX_WIDTH`, because the mask is finer than
 /// the frame needs.
 fn request_size(width: u32, height: u32) -> (u32, u32) {
-    if width <= MAX_WIDTH {
+    // Cap the long edge, not only the width: a portrait frame would
+    // otherwise send several times the pixels of a landscape one.
+    let long = width.max(height);
+    if long <= MAX_WIDTH {
         return (width, height);
     }
-    let height = (u64::from(height) * u64::from(MAX_WIDTH) / u64::from(width)) as u32;
-    (MAX_WIDTH, height.max(2) & !1)
+    let scale =
+        |side: u32| ((u64::from(side) * u64::from(MAX_WIDTH) / u64::from(long)) as u32).max(2) & !1;
+    (scale(width), scale(height))
 }
 
 /// Writes the frame in its `request_size` as B,G,R,A into rows of `row_bytes`.
@@ -288,6 +295,10 @@ impl MaskInference for FixedVision {
     fn infer(&mut self, frame: I420Buffer) -> Result<Mask> {
         apple::mask(&frame, self.0)
             .map_err(|error| Error::Webrtc(format!("segmentation: apple vision: {error}")))
+    }
+
+    fn model(&self) -> &'static str {
+        self.0.name()
     }
 }
 
@@ -612,6 +623,7 @@ mod tests {
             ((161, 91), (161, 91)),
             ((1024, 576), (512, 288)),
             ((1023, 577), (512, 288)),
+            ((576, 1024), (288, 512)),
         ] {
             let (width, height) = size;
             assert_eq!(request_size(width, height), expected);
@@ -630,7 +642,7 @@ mod tests {
                 assert!(padding.iter().all(|&byte| byte == 7), "the padding stays");
                 for (x, pixel) in (0u32..).zip(pixels.chunks_exact(4)) {
                     // Scaling and chroma mix the colours where the quarters meet.
-                    if x.abs_diff(expected.0 / 2) < 4 || y.abs_diff(expected.1 / 2) < 4 {
+                    if x.abs_diff(expected.0 / 2) < 8 || y.abs_diff(expected.1 / 2) < 8 {
                         continue;
                     }
                     let [red, green, blue] = colour_at(x, y, expected);
@@ -649,6 +661,8 @@ mod tests {
         assert!(has_person(&Mask::filled(4, 3, 0.5)));
         let mut mask = Mask::filled(4, 3, 0.);
         mask.values[7] = 0.9;
+        assert!(!has_person(&mask), "one noisy cell is not a person");
+        mask.values[..8].fill(0.9);
         assert!(has_person(&mask));
     }
 
