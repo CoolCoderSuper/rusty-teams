@@ -365,6 +365,10 @@ pub struct AppState {
     pub(crate) pending_receipts: Arc<Mutex<HashMap<String, String>>>,
     /// Per-chat lock so personal read and mark-unread writes cannot interleave on the server.
     pub(crate) personal_mark_turns: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    /// Per-chat lock so rapid mute/unmute writes cannot interleave on the server.
+    pub(crate) mute_turns: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    /// Latest requested mute/unmute generation per chat so superseded queued writes are skipped.
+    pub(crate) mute_latest: Arc<Mutex<HashMap<String, u64>>>,
     pub(crate) work_read_marks: crate::read_receipt::WorkReadMarks,
     pub(crate) account_settings_failed: bool,
     pub sidebar: Sidebar,
@@ -477,6 +481,8 @@ pub struct AppState {
     pub(crate) keep_unread: HashSet<String>,
     /// The chats with a request to mark them as unread on its way.
     pub(crate) unread_marks: HashMap<String, crate::chat_actions::UnreadMark>,
+    /// The chats with a request to mute or unmute them on its way.
+    pub(crate) mute_writes: HashMap<String, crate::chat_actions::MuteWrite>,
     /// The main window shows a page such as the calendar in place of the selected conversation.
     pub conversation_covered: bool,
     pub restorable_deletes: crate::restorable_deletes::RestorableDeletes,
@@ -1043,6 +1049,8 @@ impl AppState {
             personal_presence: Default::default(),
             pending_receipts: Arc::new(Mutex::new(HashMap::new())),
             personal_mark_turns: Arc::new(Mutex::new(HashMap::new())),
+            mute_turns: Arc::new(Mutex::new(HashMap::new())),
+            mute_latest: Arc::new(Mutex::new(HashMap::new())),
             work_read_marks: Default::default(),
             account_settings_failed: false,
             sidebar,
@@ -1119,6 +1127,7 @@ impl AppState {
             followed_changes: Vec::new(),
             keep_unread: HashSet::new(),
             unread_marks: HashMap::new(),
+            mute_writes: HashMap::new(),
             conversation_covered: false,
             restorable_deletes,
             typing: TypingState::default(),

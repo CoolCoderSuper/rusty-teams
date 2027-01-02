@@ -4,6 +4,7 @@
 //! `docs/research/internal-endpoints.md`. List/read/send and inline images and files are researched; other
 //! operations still return [`PersonalError::NotResearched`].
 
+pub mod alerts;
 mod calendar;
 pub mod calling;
 pub mod chat;
@@ -17,6 +18,7 @@ pub mod presence;
 mod protocol;
 pub mod read_horizon;
 
+pub use alerts::set_alerts;
 pub use calendar::calendar_view;
 pub use chat::{
     ChatParityStage, MessagesPage, PersonalMessages, chat_ids_from_updates, delete_message,

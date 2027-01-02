@@ -660,6 +660,14 @@ async fn chats_are_marked_as_teams_does() {
     );
     conversations.set_alerts(CHAT, false).await.unwrap();
     check("mute a chat", &recorder.only());
+    check(
+        "mute a chat on a personal account",
+        &chatsvc::personal::alerts::set_alerts_request(CHAT, false),
+    );
+    check(
+        "unmute a chat on a personal account",
+        &chatsvc::personal::alerts::set_alerts_request(CHAT, true),
+    );
     conversations
         .set_hidden_at(CHAT, Some(1_000))
         .await

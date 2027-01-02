@@ -113,6 +113,178 @@ struct ActivitySyncState {
     in_flight: bool,
 }
 
+#[derive(Default)]
+struct PendingMuteEntry {
+    in_flight: usize,
+    generation: u64,
+}
+
+/// Tracks in-flight and recent personal mute/unmute writes on the session so a sync pass started
+/// before the write cannot overwrite the local muted state with an older server answer.
+#[derive(Default)]
+pub(crate) struct PersonalMutePending {
+    entries: Mutex<HashMap<String, PendingMuteEntry>>,
+}
+
+impl PersonalMutePending {
+    fn begin(&self, chat_id: &str) {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let entry = entries.entry(chat_id.to_owned()).or_default();
+        entry.generation = entry.generation.wrapping_add(1);
+        entry.in_flight += 1;
+    }
+
+    fn finish(&self, chat_id: &str) {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(entry) = entries.get_mut(chat_id) {
+            entry.in_flight = entry.in_flight.saturating_sub(1);
+            entry.generation = entry.generation.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> HashMap<String, u64> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .map(|(chat_id, entry)| (chat_id.clone(), entry.generation))
+            .collect()
+    }
+
+    pub(crate) fn is_stale(&self, chat_id: &str, snapshot: &HashMap<String, u64>) -> bool {
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(entry) = entries.get(chat_id) else {
+            return false;
+        };
+        entry.in_flight > 0 || entry.generation != snapshot.get(chat_id).copied().unwrap_or(0)
+    }
+}
+
+pub(crate) fn begin_personal_mute(session: &Session, chat_id: &str) {
+    session.extension::<PersonalMutePending>().begin(chat_id);
+}
+
+pub(crate) fn finish_personal_mute(session: &Session, chat_id: &str) {
+    session.extension::<PersonalMutePending>().finish(chat_id);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PersonalMuteState {
+    muted: bool,
+    alerts_chosen: bool,
+}
+
+/// Collects `properties.alerts` from CSA updates and chatsvc conversations. Chatsvc conversations
+/// are authoritative: a conversation without `properties.alerts` is unmuted without an explicit
+/// choice.
+fn collect_muted_states(
+    updates: Option<&Value>,
+    conversations: &[Value],
+) -> HashMap<String, PersonalMuteState> {
+    let mut muted = HashMap::new();
+    let csa_chats = updates
+        .and_then(|u| u.get("chats"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten();
+    for chat in csa_chats {
+        let Some(id) = chat.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(is_muted) = chat
+            .get("properties")
+            .and_then(|props| props.get(chatsvc::personal::alerts::ALERTS_PROPERTY_NAME))
+            .and_then(parse_alerts_flag)
+        {
+            muted.insert(
+                id.to_owned(),
+                PersonalMuteState {
+                    muted: is_muted,
+                    alerts_chosen: true,
+                },
+            );
+        }
+    }
+    for conversation in conversations {
+        let Some(id) = conversation.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let state = match conversation
+            .get("properties")
+            .and_then(|props| props.get(chatsvc::personal::alerts::ALERTS_PROPERTY_NAME))
+            .and_then(parse_alerts_flag)
+        {
+            Some(is_muted) => PersonalMuteState {
+                muted: is_muted,
+                alerts_chosen: true,
+            },
+            None => PersonalMuteState {
+                muted: false,
+                alerts_chosen: false,
+            },
+        };
+        muted.insert(id.to_owned(), state);
+    }
+    muted
+}
+
+fn parse_alerts_flag(value: &Value) -> Option<bool> {
+    match value {
+        Value::String(text) if text == "false" => Some(true),
+        Value::String(text) if text == "true" => Some(false),
+        Value::Bool(enabled) => Some(!enabled),
+        _ => None,
+    }
+}
+
+fn apply_personal_muted_states(
+    store: &Store,
+    stored: &StoredChats,
+    hidden_ids: &HashSet<String>,
+    muted_by_id: &HashMap<String, PersonalMuteState>,
+    pending: &PersonalMutePending,
+    snapshot: &HashMap<String, u64>,
+) -> bool {
+    let mut updates = Vec::new();
+    for (chat_id, &state) in muted_by_id {
+        if teams_core::is_notes_chat(chat_id)
+            || hidden_ids.contains(chat_id)
+            || pending.is_stale(chat_id, snapshot)
+        {
+            continue;
+        }
+        let Some(existing) = stored.get(store, chat_id) else {
+            continue;
+        };
+        let meeting_answer = (existing.kind == "meeting" && state.alerts_chosen && !state.muted)
+            .then_some(store::MeetingAnswer::Unmuted);
+        if existing.muted != state.muted || existing.meeting_answer != meeting_answer {
+            updates.push(store::MutedState {
+                chat_id: chat_id.clone(),
+                muted: state.muted,
+                meeting_answer,
+            });
+        }
+    }
+    if updates.is_empty() {
+        return false;
+    }
+    if let Err(error) = store.apply_muted_states(&updates) {
+        log::warn!("personal muted states not stored: {error}");
+        return false;
+    }
+    true
+}
+
 /// Kept with the session: another account has a feed of its own.
 type ActivityMarks = Mutex<chatsvc::PendingActivityMarks>;
 
@@ -583,6 +755,7 @@ async fn sync_once(
     events: &EventSender,
     cache: &mut SyncCache,
 ) -> chatsvc::Result<()> {
+    let mute_snapshot = session.extension::<PersonalMutePending>().snapshot();
     let show_progress = !cache.full_conversations_synced;
     let max_pages = if show_progress {
         MAX_CONVERSATION_PAGES
@@ -774,7 +947,18 @@ async fn sync_once(
         .filter(|chat| chat_changed(stored.get(store, &chat.id).as_ref(), chat))
         .cloned()
         .collect();
-    if store_changed_chats(store, &changed_chats) || folders_changed || removed_hidden > 0 {
+    let chats_changed = store_changed_chats(store, &changed_chats);
+    let hidden_set: HashSet<String> = hidden_ids.iter().cloned().collect();
+    let muted_by_id = collect_muted_states(updates.as_ref(), &conversations);
+    let muted_changed = apply_personal_muted_states(
+        store,
+        &stored,
+        &hidden_set,
+        &muted_by_id,
+        &session.extension::<PersonalMutePending>(),
+        &mute_snapshot,
+    );
+    if chats_changed || muted_changed || folders_changed || removed_hidden > 0 {
         let _ = events.send(BackendEvent::Core(CoreEvent::SidebarChanged));
     }
     for chat in &chats {
@@ -4401,5 +4585,172 @@ mod tests {
             sync_error_delay(true, "HTTP 500: server error", 0),
             (SYNC_INTERVAL, false)
         );
+    }
+
+    #[test]
+    fn collect_muted_states_reads_alerts_from_conversations_and_csa() {
+        let updates = json!({
+            "chats": [
+                {"id": "19:csa-muted@thread.v2", "properties": {"alerts": "false"}},
+                {"id": "19:override@thread.v2", "properties": {"alerts": "false"}},
+                {"id": "19:bool-muted@thread.v2", "properties": {"alerts": false}},
+                {"id": "19:bool-unmuted@thread.v2", "properties": {"alerts": true}},
+                {"id": "19:unknown@thread.v2", "properties": {"alerts": "maybe"}}
+            ]
+        });
+        let conversations = vec![
+            json!({"id": "19:override@thread.v2", "properties": {"alerts": "true"}}),
+            json!({"id": "19:conv-muted@thread.v2", "properties": {"alerts": "false"}}),
+            json!({"id": "19:conv-default@thread.v2", "properties": {}}),
+        ];
+
+        let muted = collect_muted_states(Some(&updates), &conversations);
+        assert_eq!(
+            muted.get("19:csa-muted@thread.v2"),
+            Some(&PersonalMuteState {
+                muted: true,
+                alerts_chosen: true
+            })
+        );
+        assert_eq!(
+            muted.get("19:override@thread.v2"),
+            Some(&PersonalMuteState {
+                muted: false,
+                alerts_chosen: true
+            })
+        );
+        assert_eq!(
+            muted.get("19:bool-muted@thread.v2"),
+            Some(&PersonalMuteState {
+                muted: true,
+                alerts_chosen: true
+            })
+        );
+        assert_eq!(
+            muted.get("19:bool-unmuted@thread.v2"),
+            Some(&PersonalMuteState {
+                muted: false,
+                alerts_chosen: true
+            })
+        );
+        assert_eq!(muted.get("19:unknown@thread.v2"), None);
+        assert_eq!(
+            muted.get("19:conv-muted@thread.v2"),
+            Some(&PersonalMuteState {
+                muted: true,
+                alerts_chosen: true
+            })
+        );
+        assert_eq!(
+            muted.get("19:conv-default@thread.v2"),
+            Some(&PersonalMuteState {
+                muted: false,
+                alerts_chosen: false
+            })
+        );
+    }
+
+    #[test]
+    fn personal_mute_pending_blocks_stale_sync_passes_until_next_snapshot() {
+        let pending = PersonalMutePending::default();
+        let before = pending.snapshot();
+        assert!(!pending.is_stale("c1", &before));
+
+        pending.begin("c1");
+        assert!(pending.is_stale("c1", &before));
+        let during = pending.snapshot();
+        assert!(pending.is_stale("c1", &during));
+
+        pending.finish("c1");
+        assert!(pending.is_stale("c1", &before));
+        assert!(pending.is_stale("c1", &during));
+        let after = pending.snapshot();
+        assert!(!pending.is_stale("c1", &after));
+        assert!(!pending.is_stale("other", &before));
+    }
+
+    #[test]
+    fn apply_personal_muted_states_updates_changed_and_skips_stale_or_notes() {
+        let store = Store::open_in_memory().unwrap();
+        let chat = |id: &str, kind: &str| ChatRecord {
+            id: id.into(),
+            kind: kind.into(),
+            title: id.into(),
+            ..Default::default()
+        };
+        store
+            .upsert_chats(&[
+                chat("c-existing", "oneOnOne"),
+                chat("c-unmute-default", "oneOnOne"),
+                chat("c-meeting", "meeting"),
+                chat("c-stale", "oneOnOne"),
+                chat("48:notes", "oneOnOne"),
+            ])
+            .unwrap();
+        store.set_chat_muted("c-unmute-default", true).unwrap();
+        let stored = StoredChats::load(&store);
+        store.upsert_chats(&[chat("c-new", "oneOnOne")]).unwrap();
+
+        let pending = PersonalMutePending::default();
+        let snapshot = pending.snapshot();
+        pending.begin("c-stale");
+        pending.finish("c-stale");
+
+        let explicit_mute = PersonalMuteState {
+            muted: true,
+            alerts_chosen: true,
+        };
+        let explicit_unmute = PersonalMuteState {
+            muted: false,
+            alerts_chosen: true,
+        };
+        let default_unmute = PersonalMuteState {
+            muted: false,
+            alerts_chosen: false,
+        };
+        let mut muted_by_id = HashMap::new();
+        muted_by_id.insert("c-new".into(), explicit_mute);
+        muted_by_id.insert("c-existing".into(), explicit_mute);
+        muted_by_id.insert("c-unmute-default".into(), default_unmute);
+        muted_by_id.insert("c-meeting".into(), explicit_unmute);
+        muted_by_id.insert("c-stale".into(), explicit_mute);
+        muted_by_id.insert("48:notes".into(), explicit_mute);
+        muted_by_id.insert("c-hidden".into(), explicit_mute);
+        muted_by_id.insert("48:notifications".into(), explicit_mute);
+
+        let hidden_ids = HashSet::from(["c-hidden".to_owned()]);
+        assert!(apply_personal_muted_states(
+            &store,
+            &stored,
+            &hidden_ids,
+            &muted_by_id,
+            &pending,
+            &snapshot,
+        ));
+        assert!(store.chat("c-new").unwrap().unwrap().muted);
+        assert!(store.chat("c-existing").unwrap().unwrap().muted);
+        assert!(!store.chat("c-unmute-default").unwrap().unwrap().muted);
+        let meeting = store.chat("c-meeting").unwrap().unwrap();
+        assert!(!meeting.muted);
+        assert_eq!(meeting.meeting_answer, Some(store::MeetingAnswer::Unmuted));
+        assert!(!store.chat("c-stale").unwrap().unwrap().muted);
+        assert!(!store.chat("48:notes").unwrap().unwrap().muted);
+
+        let stored_after = StoredChats::load(&store);
+        let fresh_snapshot = pending.snapshot();
+        let unchanged = HashMap::from([
+            ("c-new".into(), explicit_mute),
+            ("c-existing".into(), explicit_mute),
+            ("c-unmute-default".into(), default_unmute),
+            ("c-meeting".into(), explicit_unmute),
+        ]);
+        assert!(!apply_personal_muted_states(
+            &store,
+            &stored_after,
+            &hidden_ids,
+            &unchanged,
+            &pending,
+            &fresh_snapshot,
+        ));
     }
 }

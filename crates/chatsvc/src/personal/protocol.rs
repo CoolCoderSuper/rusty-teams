@@ -15,6 +15,7 @@ pub enum PersonalOperation {
     Typing,
     ReadReceipts,
     Presence,
+    MuteChat,
     RealtimeConnect,
     UploadDocument,
     UploadChatMedia,
@@ -36,6 +37,7 @@ impl PersonalOperation {
             Self::Typing => "typing",
             Self::ReadReceipts => "read_receipts",
             Self::Presence => "presence",
+            Self::MuteChat => "mute_chat",
             Self::RealtimeConnect => "realtime_connect",
             Self::UploadDocument => "upload_document",
             Self::UploadChatMedia => "upload_chat_media",
@@ -58,6 +60,7 @@ impl PersonalOperation {
                 | Self::React
                 | Self::ReadReceipts
                 | Self::Presence
+                | Self::MuteChat
                 | Self::RealtimeConnect
                 | Self::UploadChatMedia
                 | Self::UploadDocument
@@ -135,6 +138,7 @@ mod tests {
             PersonalOperation::React,
             PersonalOperation::ReadReceipts,
             PersonalOperation::Presence,
+            PersonalOperation::MuteChat,
             PersonalOperation::RealtimeConnect,
             PersonalOperation::UploadChatMedia,
             PersonalOperation::CalendarView,

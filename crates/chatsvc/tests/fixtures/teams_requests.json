@@ -1246,6 +1246,24 @@
         "alerts": "<string>"
       }
     },
+    "mute a chat on a personal account": {
+      "source": "captured from teams.live.com/v2/ on 2027-01-02",
+      "service": "personal",
+      "method": "PUT",
+      "path": "v1/users/ME/conversations/{conversation}/properties?name=alerts",
+      "body": {
+        "alerts": "false"
+      }
+    },
+    "unmute a chat on a personal account": {
+      "source": "captured from teams.live.com/v2/ on 2027-01-02",
+      "service": "personal",
+      "method": "PUT",
+      "path": "v1/users/ME/conversations/{conversation}/properties?name=alerts",
+      "body": {
+        "alerts": "true"
+      }
+    },
     "schedule a message": {
       "source": "chunk 129368 `er`, draft fields in async-entry `tK`, message as for a new message",
       "method": "POST",

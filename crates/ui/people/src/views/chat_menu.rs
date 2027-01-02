@@ -158,25 +158,25 @@ pub fn chat_menu(
         }
         return popup;
     }
+    let mute_state = context.state.clone();
+    let mute_id = target.id.clone();
+    let muted = target.muted;
+    popup = popup.item(
+        PopupMenuItem::new(if muted {
+            tr("chat_menu.unmute")
+        } else {
+            tr("chat_menu.mute")
+        })
+        .icon(menu_icon(if muted {
+            IconName::Bell
+        } else {
+            IconName::BellOff
+        }))
+        .on_click(move |_, _, cx| {
+            mute_state.update(cx, |state, cx| state.set_chat_muted(&mute_id, !muted, cx));
+        }),
+    );
     if full_menu {
-        let mute_state = context.state.clone();
-        let mute_id = target.id.clone();
-        let muted = target.muted;
-        popup = popup.item(
-            PopupMenuItem::new(if muted {
-                tr("chat_menu.unmute")
-            } else {
-                tr("chat_menu.mute")
-            })
-            .icon(menu_icon(if muted {
-                IconName::Bell
-            } else {
-                IconName::BellOff
-            }))
-            .on_click(move |_, _, cx| {
-                mute_state.update(cx, |state, cx| state.set_chat_muted(&mute_id, !muted, cx));
-            }),
-        );
         popup = chat_notifications_submenu(popup, window, cx, context, target);
     }
     // Agents work with the home org only.
@@ -506,7 +506,15 @@ pub fn confirm_leave(
 
 #[cfg(test)]
 mod tests {
-    use super::leave_description;
+    use super::{ChatMenuTarget, MenuContext, chat_menu, leave_description};
+    use crate::app_state::{AppState, Mode};
+    use gpui_kit::component::menu::PopupMenu;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{App, AppContext as _, Focusable as _, TestAppContext, Window, WindowOptions};
+    use serde_json::Value;
+    use state::account_context::TeamsContext;
+    use std::sync::Arc;
+    use store::{ChatRecord, Store};
 
     #[test]
     fn leave_text_counts_the_other_members() {
@@ -516,5 +524,95 @@ mod tests {
         );
         assert!(leave_description(2).starts_with("The other member sees"));
         assert!(leave_description(0).starts_with("The other members see"));
+    }
+
+    fn menu_labels(cx: &mut TestAppContext, chat_id: &str) -> Vec<String> {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let chat = |id: &str| ChatRecord {
+            id: id.into(),
+            kind: "oneOnOne".into(),
+            title: id.into(),
+            ..Default::default()
+        };
+        store
+            .upsert_chats(&[chat("c-unmuted"), chat("c-muted"), chat("48:notes")])
+            .unwrap();
+        store.set_chat_muted("c-muted", true).unwrap();
+        let mode = Mode {
+            demo: true,
+            context: TeamsContext::Personal,
+            ..Mode::default()
+        };
+        let app = cx.new(|_| AppState::new(store, mode));
+        app.update(cx, |state, cx| state.reload_sidebar(cx));
+        let chat_id = chat_id.to_owned();
+        let handle = cx.update(|cx| {
+            let build = |window: &mut Window, cx: &mut App| {
+                let context = MenuContext::new(&app, cx);
+                let target = ChatMenuTarget::for_chat(app.read(cx), &chat_id).unwrap();
+                let menu = PopupMenu::build(window, cx, move |popup, window, cx| {
+                    chat_menu(popup, window, cx, &context, &target)
+                });
+                menu.focus_handle(cx).focus(window, cx);
+                menu
+            };
+            gpui_kit::open_window(WindowOptions::default(), cx, build)
+                .unwrap()
+                .0
+        });
+        let mut visual = gpui_kit::VisualTestContext::from_window(handle, cx);
+        visual.update(|window, _| window.activate_a11y_for_test());
+        let json = visual.update(|window, cx| {
+            window.render_frame(cx);
+            window
+                .debug_a11y_tree_json()
+                .expect("an accessibility tree")
+        });
+        let tree: Value = serde_json::from_str(&json).unwrap();
+        tree["nodes"]
+            .as_object()
+            .expect("nodes")
+            .values()
+            .map(|node| &node["aria"])
+            .filter(|aria| {
+                aria["role"]
+                    .as_str()
+                    .is_some_and(|role| role.starts_with("MenuItem"))
+            })
+            .filter_map(|aria| aria["label"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    #[gpui_kit::test]
+    fn personal_chat_menu_shows_mute_without_manage_notifications_and_omits_it_for_notes(
+        cx: &mut TestAppContext,
+    ) {
+        let unmuted = menu_labels(cx, "c-unmuted");
+        assert!(unmuted.iter().any(|label| label == "Mute"), "{unmuted:?}");
+        assert!(
+            !unmuted.iter().any(|label| label == "Unmute"),
+            "{unmuted:?}"
+        );
+        assert!(
+            !unmuted.iter().any(|label| label == "Manage notifications"),
+            "{unmuted:?}"
+        );
+
+        let muted = menu_labels(cx, "c-muted");
+        assert!(muted.iter().any(|label| label == "Unmute"), "{muted:?}");
+        assert!(!muted.iter().any(|label| label == "Mute"), "{muted:?}");
+        assert!(
+            !muted.iter().any(|label| label == "Manage notifications"),
+            "{muted:?}"
+        );
+
+        let notes = menu_labels(cx, "48:notes");
+        assert!(!notes.iter().any(|label| label == "Mute"), "{notes:?}");
+        assert!(!notes.iter().any(|label| label == "Unmute"), "{notes:?}");
+        assert!(
+            !notes.iter().any(|label| label == "Manage notifications"),
+            "{notes:?}"
+        );
     }
 }

@@ -21,6 +21,33 @@ const GROUP_CHAT_KIND: &str = "group";
 /// Locale key of the notice when a picture change is already on its way.
 pub const PICTURE_IN_FLIGHT: &str = "group_picture.in_flight";
 
+/// Tracks in-flight mute/unmute writes for one chat so out-of-order completions reconcile cleanly
+/// to the server's last confirmed state.
+pub(crate) struct MuteWrite {
+    confirmed: bool,
+    confirmed_gen: u64,
+    latest_gen: u64,
+    desired: bool,
+    on_their_way: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MuteOutcome {
+    Applied,
+    Superseded,
+}
+
+struct PendingMuteGuard {
+    session: session::Session,
+    chat_id: String,
+}
+
+impl Drop for PendingMuteGuard {
+    fn drop(&mut self) {
+        crate::personal_sync::finish_personal_mute(&self.session, &self.chat_id);
+    }
+}
+
 /// What a chat goes back to when marking it as unread fails.
 pub(crate) struct UnreadMark {
     before: ChatRecord,
@@ -254,32 +281,156 @@ impl AppState {
         }
     }
 
+    fn finish_mute_write(
+        &mut self,
+        chat_id: &str,
+        generation: u64,
+        confirmed: Option<bool>,
+    ) -> Option<bool> {
+        let write = self.mute_writes.get_mut(chat_id)?;
+        if let Some(muted) = confirmed
+            && generation >= write.confirmed_gen
+        {
+            write.confirmed = muted;
+            write.confirmed_gen = generation;
+        }
+        write.on_their_way = write.on_their_way.saturating_sub(1);
+        if write.on_their_way > 0 {
+            return None;
+        }
+        let write = self.mute_writes.remove(chat_id)?;
+        (write.confirmed_gen != write.latest_gen && write.confirmed != write.desired)
+            .then_some(write.confirmed)
+    }
+
     pub fn set_chat_muted(&mut self, chat_id: &str, muted: bool, cx: &mut Context<Self>) {
-        if self.chat_record(chat_id).is_none() {
+        if teams_core::is_notes_chat(chat_id) {
             return;
         }
-        let Some(engine_or_demo) = self.chat_action_engine(cx) else {
+        let Some(chat) = self.chat_record(chat_id) else {
             return;
+        };
+        enum MuteTarget {
+            Demo,
+            Work(std::sync::Arc<crate::backend::Engine>),
+            Personal(session::Session),
+        }
+        let target = if self.mode.read_only {
+            self.raise_notice(app_base::ui_locale::tr("state.read_only.chat"), None, cx);
+            return;
+        } else if let Some(engine) = self.engine.clone() {
+            MuteTarget::Work(engine)
+        } else if self.mode.demo {
+            MuteTarget::Demo
+        } else if let Some(session) = self.personal_session.clone() {
+            MuteTarget::Personal(session)
+        } else {
+            return;
+        };
+        let pending_guard = match &target {
+            MuteTarget::Personal(session) => {
+                // Mark pending before the optimistic store write so a concurrent sync cannot
+                // revert SQLite in between; build the guard synchronously so dropping the future
+                // before its first poll still decrements in_flight.
+                crate::personal_sync::begin_personal_mute(session, chat_id);
+                Some(PendingMuteGuard {
+                    session: session.clone(),
+                    chat_id: chat_id.to_owned(),
+                })
+            }
+            MuteTarget::Demo | MuteTarget::Work(_) => None,
         };
         let _ = self.store.set_chat_muted(chat_id, muted);
         self.show_changed_chat(chat_id, cx);
-        let Some(engine) = engine_or_demo else {
+        if matches!(target, MuteTarget::Demo) {
             return;
+        }
+        let my_gen = {
+            let mut latest = self
+                .mute_latest
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let entry = latest.entry(chat_id.to_owned()).or_insert(0);
+            *entry = entry.wrapping_add(1).max(1);
+            *entry
         };
+        let entry = self
+            .mute_writes
+            .entry(chat_id.to_owned())
+            .or_insert(MuteWrite {
+                confirmed: chat.muted,
+                confirmed_gen: 0,
+                latest_gen: my_gen,
+                desired: muted,
+                on_their_way: 0,
+            });
+        entry.latest_gen = my_gen;
+        entry.desired = muted;
+        entry.on_their_way += 1;
+        let is_personal = matches!(target, MuteTarget::Personal(_));
+        let is_meeting = chat.kind == "meeting";
+        let mute_turns = self.mute_turns.clone();
+        let mute_latest = self.mute_latest.clone();
         let owned_id = chat_id.to_owned();
         let revert_id = owned_id.clone();
-        self.run_chat_action(
+        let done_id = owned_id.clone();
+        self.run_chat_action_value(
             if muted {
                 app_base::ui_locale::tr("state.label.mute")
             } else {
                 app_base::ui_locale::tr("state.label.unmute")
             },
-            async move { engine.set_chat_muted(&owned_id, muted).await },
-            move |state, cx| {
-                let _ = state.store.set_chat_muted(&revert_id, !muted);
-                state.show_changed_chat(&revert_id, cx);
+            async move {
+                let _guard = pending_guard;
+                let _turn = crate::app_state::personal_turn_to_mark(&mute_turns, &owned_id).await;
+                let is_latest = mute_latest
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .get(&owned_id)
+                    .copied()
+                    == Some(my_gen);
+                if !is_latest {
+                    return Ok(MuteOutcome::Superseded);
+                }
+                match target {
+                    MuteTarget::Demo => Ok(MuteOutcome::Applied),
+                    MuteTarget::Work(engine) => {
+                        engine.set_chat_muted(&owned_id, muted).await?;
+                        Ok(MuteOutcome::Applied)
+                    }
+                    MuteTarget::Personal(session) => {
+                        chatsvc::personal::alerts::set_alerts(&session, &owned_id, !muted).await?;
+                        Ok(MuteOutcome::Applied)
+                    }
+                }
             },
-            |_, _| {},
+            move |state, cx| {
+                if let Some(reconciled) = state.finish_mute_write(&revert_id, my_gen, None) {
+                    let _ = state.store.set_chat_muted(&revert_id, reconciled);
+                    state.show_changed_chat(&revert_id, cx);
+                }
+            },
+            move |state, outcome, cx| {
+                let confirmed = match outcome {
+                    MuteOutcome::Applied => {
+                        if is_personal
+                            && is_meeting
+                            && state
+                                .mute_writes
+                                .get(&done_id)
+                                .is_some_and(|write| write.latest_gen == my_gen)
+                        {
+                            let _ = state.store.confirm_chat_muted(&done_id, muted);
+                        }
+                        Some(muted)
+                    }
+                    MuteOutcome::Superseded => None,
+                };
+                if let Some(reconciled) = state.finish_mute_write(&done_id, my_gen, confirmed) {
+                    let _ = state.store.set_chat_muted(&done_id, reconciled);
+                    state.show_changed_chat(&done_id, cx);
+                }
+            },
             cx,
         );
     }
@@ -989,7 +1140,7 @@ impl AppState {
 
     /// Whether chat menu actions backed only by the work sync engine are available.
     /// Personal accounts (including `--demo-personal`) currently support marking chats
-    /// read/unread only; hiding the rest avoids dead clicks (`GUARDRAILS.md`).
+    /// read/unread and muting/unmuting; hiding the rest avoids dead clicks (`GUARDRAILS.md`).
     pub fn supports_full_chat_menu(&self) -> bool {
         self.engine.is_some()
             || (self.personal_session.is_none()
@@ -1749,6 +1900,205 @@ mod tests {
 
         let work = AppState::new(store, Mode::default());
         assert!(work.supports_full_chat_menu());
+    }
+
+    #[gpui_kit::test]
+    fn demo_personal_can_mute_and_unmute_regular_chats_but_not_notes(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        store
+            .upsert_chats(&[chat("c1", "oneOnOne"), chat("48:notes", "oneOnOne")])
+            .unwrap();
+        let mode = Mode {
+            demo: true,
+            context: crate::account_context::TeamsContext::Personal,
+            ..Mode::default()
+        };
+        let app = cx.new(|_| AppState::new(store, mode));
+        app.update(cx, |state, cx| {
+            state.reload_sidebar(cx);
+            state.set_chat_muted("c1", true, cx);
+            assert!(state.chat_record("c1").unwrap().muted);
+            state.set_chat_muted("c1", false, cx);
+            assert!(!state.chat_record("c1").unwrap().muted);
+
+            state.set_chat_muted("48:notes", true, cx);
+            assert!(!state.chat_record("48:notes").unwrap().muted);
+        });
+    }
+
+    #[test]
+    fn rapid_mute_writes_reconcile_to_last_confirmed_state_even_out_of_order() {
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let mut state = AppState::new(store, Mode::default());
+
+        let seed =
+            |state: &mut AppState, id: &str, latest_gen: u64, desired: bool, count: usize| {
+                state.mute_writes.insert(
+                    id.into(),
+                    super::MuteWrite {
+                        confirmed: false,
+                        confirmed_gen: 0,
+                        latest_gen,
+                        desired,
+                        on_their_way: count,
+                    },
+                );
+            };
+
+        // #1 ok (true), #2 fail (false) in order -> reconciles to last confirmed (true).
+        seed(&mut state, "c1", 2, false, 2);
+        assert_eq!(state.finish_mute_write("c1", 1, Some(true)), None);
+        assert_eq!(state.finish_mute_write("c1", 2, None), Some(true));
+        assert!(!state.mute_writes.contains_key("c1"));
+
+        // #2 fail (false) FIRST, #1 ok (true) SECOND (out of order!) -> reconciles to true.
+        seed(&mut state, "c2", 2, false, 2);
+        assert_eq!(state.finish_mute_write("c2", 2, None), None);
+        assert_eq!(state.finish_mute_write("c2", 1, Some(true)), Some(true));
+        assert!(!state.mute_writes.contains_key("c2"));
+
+        // #1 fail, #2 ok (false) -> matches desired, no revert.
+        seed(&mut state, "c3", 2, false, 2);
+        assert_eq!(state.finish_mute_write("c3", 1, None), None);
+        assert_eq!(state.finish_mute_write("c3", 2, Some(false)), None);
+        assert!(!state.mute_writes.contains_key("c3"));
+
+        // #1 fail, #2 fail -> store already matches confirmed (false), no revert.
+        seed(&mut state, "c4", 2, false, 2);
+        assert_eq!(state.finish_mute_write("c4", 1, None), None);
+        assert_eq!(state.finish_mute_write("c4", 2, None), None);
+        assert!(!state.mute_writes.contains_key("c4"));
+
+        // 3 clicks: false -> true (1) -> false (2) -> true (3); completes #3 ok, #2 ok, #1 fail.
+        seed(&mut state, "c5", 3, true, 3);
+        assert_eq!(state.finish_mute_write("c5", 3, Some(true)), None);
+        assert_eq!(state.finish_mute_write("c5", 2, Some(false)), None);
+        assert_eq!(state.finish_mute_write("c5", 1, None), None);
+        assert!(!state.mute_writes.contains_key("c5"));
+    }
+
+    #[gpui_kit::test]
+    fn personal_set_chat_muted_sends_alerts_sets_meeting_answer_and_reverts_on_error(
+        cx: &mut TestAppContext,
+    ) {
+        use session::{
+            App, BoxFuture, Diagnosis, OpenedTab, Session, SessionConfig, TabChannel, Transport,
+        };
+        use std::collections::VecDeque;
+        use std::sync::Mutex;
+
+        struct MockPersonalTab {
+            seen: Arc<Mutex<Vec<String>>>,
+            statuses: Arc<Mutex<VecDeque<u16>>>,
+        }
+
+        impl Transport for MockPersonalTab {
+            fn check(&self) -> BoxFuture<'_, session::Result<()>> {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn open(
+                &self,
+                app: App,
+                events: bool,
+            ) -> BoxFuture<'_, session::Result<Option<OpenedTab>>> {
+                assert_eq!(app, App::Personal);
+                let mut tab = TabChannel::new(events);
+                let seen = self.seen.clone();
+                let statuses = self.statuses.clone();
+                Box::pin(async move {
+                    tokio::spawn(async move {
+                        while let Some(call) = tab.commands.recv().await {
+                            if let Some(expr) = call.params["expression"].as_str() {
+                                seen.lock().unwrap().push(expr.to_owned());
+                            }
+                            let status = statuses.lock().unwrap().pop_front().unwrap_or(200);
+                            let answer = serde_json::json!({"status": status, "body": {}});
+                            call.respond(Ok(serde_json::json!({"result": {"value": answer}})));
+                        }
+                    });
+                    Ok(Some((tab.control, tab.events)))
+                })
+            }
+
+            fn wake(&self, _: App) -> BoxFuture<'_, session::Result<()>> {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn diagnose(&self, _: &'static [App]) -> BoxFuture<'_, session::Result<Diagnosis>> {
+                Box::pin(async { Ok(Diagnosis::default()) })
+            }
+        }
+
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let statuses = Arc::new(Mutex::new(VecDeque::from([200, 200, 500])));
+        let tab = Arc::new(MockPersonalTab {
+            seen: seen.clone(),
+            statuses,
+        });
+        let session = crate::runtime::handle()
+            .block_on(Session::with_transport(tab, SessionConfig::for_personal()))
+            .unwrap();
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let chat_id = "19:meeting@thread.v2";
+        store.upsert_chats(&[chat(chat_id, "meeting")]).unwrap();
+        let mode = Mode {
+            context: crate::account_context::TeamsContext::Personal,
+            ..Mode::default()
+        };
+        let app = cx.new(|_| AppState::new(store.clone(), mode));
+        app.update(cx, |state, cx| {
+            state.personal_session = Some(session.clone());
+            state.reload_sidebar(cx);
+        });
+
+        let wait_idle = |cx: &mut TestAppContext| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while app.read_with(cx, |state, _| !state.mute_writes.is_empty()) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for mute write"
+                );
+                cx.run_until_parked();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+
+        // Mute -> alerts: "false".
+        app.update(cx, |state, cx| state.set_chat_muted(chat_id, true, cx));
+        wait_idle(cx);
+        assert!(store.chat(chat_id).unwrap().unwrap().muted);
+        let pending = session.extension::<crate::personal_sync::PersonalMutePending>();
+        let after_mute_snapshot = pending.snapshot();
+        assert!(!pending.is_stale(chat_id, &after_mute_snapshot));
+        assert_eq!(after_mute_snapshot.get(chat_id).copied(), Some(2));
+        {
+            let expr = seen.lock().unwrap()[0].clone();
+            assert!(expr.contains("properties?name=alerts"), "{expr}");
+            assert!(expr.contains(r#""alerts":"false""#), "{expr}");
+        }
+
+        // Unmute -> alerts: "true", sets MeetingAnswer::Unmuted.
+        app.update(cx, |state, cx| state.set_chat_muted(chat_id, false, cx));
+        wait_idle(cx);
+        let unmuted = store.chat(chat_id).unwrap().unwrap();
+        assert!(!unmuted.muted);
+        assert_eq!(unmuted.meeting_answer, Some(store::MeetingAnswer::Unmuted));
+        {
+            let expr = seen.lock().unwrap()[1].clone();
+            assert!(expr.contains(r#""alerts":"true""#), "{expr}");
+        }
+
+        // HTTP 500 on mute -> reverts store to false and clears pending guard.
+        app.update(cx, |state, cx| state.set_chat_muted(chat_id, true, cx));
+        wait_idle(cx);
+        assert!(!store.chat(chat_id).unwrap().unwrap().muted);
+        let after_err_snapshot = pending.snapshot();
+        assert!(!pending.is_stale(chat_id, &after_err_snapshot));
+        assert_eq!(after_err_snapshot.get(chat_id).copied(), Some(6));
     }
 }
 
