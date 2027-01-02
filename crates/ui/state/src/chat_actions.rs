@@ -566,7 +566,7 @@ impl AppState {
         self.run_chat_action(
             app_base::ui_locale::tr("state.label.accept_chat"),
             async move { engine.accept_chat(&chat_id, person_id.as_deref()).await },
-            move |state, cx| state.restore_chat_locally(&chat, cx),
+            move |state, cx| state.take_back(&chat.id, |now| now.request = chat.request, cx),
             move |state, cx| state.read_kept_unread(&accepted_id, cx),
             cx,
         );
@@ -621,6 +621,8 @@ impl AppState {
         let Some(engine_or_demo) = self.chat_action_engine(cx) else {
             return;
         };
+        let removed = (chat.members.iter().cloned().enumerate())
+            .find(|(_, member)| member.user_id.as_deref() == Some(user_id));
         let mut without_member = chat.clone();
         without_member
             .members
@@ -640,7 +642,20 @@ impl AppState {
                     .remove_chat_member(&owned_chat_id, &owned_user_id)
                     .await
             },
-            move |state, cx| state.restore_chat_locally(&chat, cx),
+            move |state, cx| {
+                let Some((place, member)) = removed else {
+                    return;
+                };
+                state.take_back(
+                    &chat.id,
+                    |now| {
+                        if !now.members.iter().any(|one| one.user_id == member.user_id) {
+                            now.members.insert(place.min(now.members.len()), member);
+                        }
+                    },
+                    cx,
+                );
+            },
             |_, _| {},
             cx,
         );
@@ -687,20 +702,40 @@ impl AppState {
         );
     }
 
-    /// Only this one: other people or agents may have come or gone while the request ran.
+    /// Undoes one change of a chat that Teams did not take. Anything else in the chat may have
+    /// changed while the request ran, and stays.
+    fn take_back(
+        &mut self,
+        chat_id: &str,
+        undo: impl FnOnce(&mut ChatRecord),
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(Some(mut chat)) = self.store.chat(chat_id) else {
+            return;
+        };
+        undo(&mut chat);
+        let _ = self.store.upsert_chats(std::slice::from_ref(&chat));
+        if let Some(engine) = &self.engine {
+            engine.recount_opened_chat(chat_id);
+        }
+        self.show_changed_chat(chat_id, cx);
+    }
+
     fn put_agent_back(
         &mut self,
         chat_id: &str,
         agent: Option<MemberRecord>,
         cx: &mut Context<Self>,
     ) {
-        let (Some(mut chat), Some(agent)) = (self.chat_record(chat_id), agent) else {
+        let Some(agent) = agent else {
             return;
         };
-        if !chat.bots.iter().any(|bot| bot.user_id == agent.user_id) {
-            chat.bots.push(agent);
-        }
-        self.restore_chat_locally(&chat, cx);
+        let undo = |chat: &mut ChatRecord| {
+            if !chat.bots.iter().any(|bot| bot.user_id == agent.user_id) {
+                chat.bots.push(agent);
+            }
+        };
+        self.take_back(chat_id, undo, cx);
     }
 
     pub fn add_chat_members(
@@ -718,6 +753,10 @@ impl AppState {
         };
         let mut with_members = chat.clone();
         merge_members(&mut with_members.members, &people);
+        let added: Vec<Option<String>> = (with_members.members.iter())
+            .map(|member| member.user_id.clone())
+            .filter(|id| id.is_some() && !chat.members.iter().any(|one| one.user_id == *id))
+            .collect();
         let _ = self.store.upsert_chats(std::slice::from_ref(&with_members));
         self.show_changed_chat(chat_id, cx);
         let Some(engine) = engine_or_demo else {
@@ -732,7 +771,13 @@ impl AppState {
                     .add_chat_members(&owned_chat_id, &people, share)
                     .await
             },
-            move |state, cx| state.restore_chat_locally(&chat, cx),
+            move |state, cx| {
+                state.take_back(
+                    &chat.id,
+                    |now| now.members.retain(|one| !added.contains(&one.user_id)),
+                    cx,
+                );
+            },
             |_, _| {},
             cx,
         );
@@ -852,7 +897,17 @@ impl AppState {
         self.run_chat_action(
             app_base::ui_locale::tr("state.label.rename_group"),
             async move { engine.rename_chat(&owned_id, &topic).await },
-            move |state, cx| state.restore_chat_locally(&chat, cx),
+            move |state, cx| {
+                state.take_back(
+                    &chat.id,
+                    |now| {
+                        if now.title == renamed.title {
+                            now.title = chat.title.clone();
+                        }
+                    },
+                    cx,
+                );
+            },
             |_, _| {},
             cx,
         );
@@ -1339,7 +1394,10 @@ mod tests {
     use gpui_kit::{AppContext, TestAppContext};
     use store::{ChatRecord, Store};
 
-    use super::{DraftRefused, ignore_missing_one_on_one, restore_missing_one_on_one};
+    use super::{
+        DraftRefused, HistoryShare, MemberRecord, ignore_missing_one_on_one,
+        restore_missing_one_on_one,
+    };
     use crate::app_state::{AppState, Mode, Selection, test_engine};
     use crate::data::AvatarState;
 
@@ -2099,6 +2157,67 @@ mod tests {
         let after_err_snapshot = pending.snapshot();
         assert!(!pending.is_stale(chat_id, &after_err_snapshot));
         assert_eq!(after_err_snapshot.get(chat_id).copied(), Some(6));
+    }
+
+    #[gpui_kit::test]
+    fn a_change_that_fails_leaves_the_other_changes_of_the_chat(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let person = |id: &str| MemberRecord {
+            user_id: Some(id.into()),
+            display_name: id.into(),
+            ..MemberRecord::default()
+        };
+        let mut group = chat("group", "group");
+        group.title = "Old".into();
+        group.request = Some(true);
+        group.members = vec![person("ana"), person("ben"), person("cem")];
+        store.upsert_chats(&[group]).unwrap();
+        let engine = crate::app_state::failing_test_engine(store.clone());
+        let app = cx.new(|_| AppState::new(store.clone(), Mode::default()));
+        app.update(cx, |state, cx| {
+            state.engine = Some(engine);
+            state.reload_sidebar(cx);
+            state.rename_chat("group", "New", cx);
+            state.remove_chat_member("group", "ana", cx);
+            state.add_chat_members("group", vec![person("dia")], HistoryShare::None, cx);
+            state.set_pinned("group", "first", true, cx);
+            state.accept_chat("group", None, cx);
+            // These reached Teams meanwhile.
+            let mut now = state.chat_record("group").unwrap();
+            now.members
+                .retain(|one| one.user_id.as_deref() != Some("cem"));
+            now.members.push(person("eva"));
+            store.upsert_chats(&[now]).unwrap();
+            store.set_chat_muted("group", true).unwrap();
+            let mut pins = state.pinned_messages("group").to_vec();
+            pins[0].message_id = "second".into();
+            pins.extend(state.pinned_messages("group").to_vec());
+            state.pins.insert("group".into(), pins);
+        });
+        let names = |chat: &ChatRecord| -> Vec<String> {
+            (chat.members.iter().map(|one| one.display_name.clone())).collect()
+        };
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            cx.run_until_parked();
+            let (chat, pins) = app.read_with(cx, |state, _| {
+                let pins = state.pinned_messages("group").to_vec();
+                (state.chat_record("group").unwrap(), pins)
+            });
+            if chat.title == "Old"
+                && chat.request == Some(true)
+                && names(&chat) == ["ana", "ben", "eva"]
+                && pins.len() == 1
+            {
+                assert!(chat.muted);
+                assert_eq!(pins[0].message_id, "second");
+                break;
+            }
+            assert!(std::time::Instant::now() < end, "{chat:?} {pins:?}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 }
 

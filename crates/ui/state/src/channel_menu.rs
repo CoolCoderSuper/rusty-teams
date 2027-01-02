@@ -372,8 +372,8 @@ impl AppState {
         let Some(engine_or_demo) = self.chat_action_engine(cx) else {
             return;
         };
-        let previous = self.directory.pinned_channels.clone();
-        let mut changed = previous.clone();
+        let mut changed = self.directory.pinned_channels.clone();
+        let place = changed.iter().position(|id| id == channel_id);
         changed.retain(|id| id != channel_id);
         if pinned {
             changed.push(channel_id.to_owned());
@@ -383,10 +383,19 @@ impl AppState {
             return;
         };
         let owned_id = channel_id.to_owned();
+        let revert_id = owned_id.clone();
         self.run_channel_action(
             pin_failure(pinned),
             async move { engine.set_channel_pinned(&owned_id, pinned).await },
-            move |state, cx| state.apply_pinned_channels(previous, cx),
+            move |state, cx| {
+                // Only this one: other channels may have been pinned or unpinned meanwhile.
+                let mut channel_ids = state.directory.pinned_channels.clone();
+                channel_ids.retain(|id| *id != revert_id);
+                if let Some(place) = place {
+                    channel_ids.insert(place.min(channel_ids.len()), revert_id);
+                }
+                state.apply_pinned_channels(channel_ids, cx)
+            },
             None,
             cx,
         );

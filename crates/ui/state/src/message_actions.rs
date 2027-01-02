@@ -314,10 +314,11 @@ impl AppState {
             return;
         }
         let previous = self.pinned_messages(chat_id).to_vec();
-        let parent_id = previous
-            .iter()
-            .find(|pin| pin.message_id == message_id)
-            .and_then(|pin| pin.parent_id.clone());
+        let previous_pin =
+            (previous.iter().cloned().enumerate()).find(|(_, pin)| pin.message_id == message_id);
+        let parent_id = previous_pin
+            .as_ref()
+            .and_then(|(_, pin)| pin.parent_id.clone());
         let mut updated: Vec<PinnedMessage> = previous
             .iter()
             .filter(|pin| pin.message_id != message_id)
@@ -345,6 +346,7 @@ impl AppState {
             message_id.to_owned(),
             chat_id.to_owned(),
         );
+        let revert_message = owned_message.clone();
         let call = async move {
             if pinned {
                 engine.pin_message(&owned_chat, &owned_message).await
@@ -355,7 +357,13 @@ impl AppState {
             }
         };
         let revert = move |state: &mut Self, cx: &mut Context<Self>| {
-            state.store_pins(&revert_chat, previous, cx)
+            // Only this one: other messages may have been pinned or unpinned meanwhile.
+            let mut pins = state.pinned_messages(&revert_chat).to_vec();
+            pins.retain(|pin| pin.message_id != revert_message);
+            if let Some((place, pin)) = previous_pin {
+                pins.insert(place.min(pins.len()), pin);
+            }
+            state.store_pins(&revert_chat, pins, cx)
         };
         if channel {
             self.run_channel_action(
@@ -665,6 +673,42 @@ mod tests {
             Some("m2".into())
         );
         assert_eq!(set.remove("chat", "m2"), None);
+    }
+
+    #[gpui_kit::test]
+    fn an_unpinned_message_goes_back_to_its_place(cx: &mut gpui_kit::TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        let store = std::sync::Arc::new(store::Store::open_in_memory().unwrap());
+        let engine = crate::app_state::failing_test_engine(store.clone());
+        let app = cx.new(|_| AppState::new(store, Mode::default()));
+        let pin = |id: &str| teams_core::PinnedMessage {
+            message_id: id.into(),
+            pinned_at: None,
+            parent_id: None,
+        };
+        app.update(cx, |state, cx| {
+            state.engine = Some(engine);
+            let pins = ["first", "second", "third"].map(pin).to_vec();
+            state.pins.insert("chat".into(), pins);
+            state.set_pinned("chat", "second", false, cx);
+            // Teams took this one.
+            state
+                .pins
+                .get_mut("chat")
+                .unwrap()
+                .retain(|pin| pin.message_id != "third");
+        });
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            cx.run_until_parked();
+            let pins = app.read_with(cx, |state, _| state.pinned_messages("chat").to_vec());
+            if pins == ["first", "second"].map(pin) {
+                break;
+            }
+            assert!(std::time::Instant::now() < end, "{pins:?}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     #[gpui_kit::test]
