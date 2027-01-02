@@ -29,7 +29,12 @@ pub fn key_stops_wanted() -> bool {
 
 /// Makes the control a stop. The Enter that gave it the keyboard doesn't press it while it is held.
 pub fn key_stop<E: StatefulInteractiveElement>(control: E) -> E {
-    control.tab_index(0).capture_key_down(|_, window, _| {
+    held_key_presses_nothing(control.tab_index(0))
+}
+
+/// For a control, or an area with several.
+pub fn held_key_presses_nothing<E: InteractiveElement>(control: E) -> E {
+    control.capture_key_down(|_, window, _| {
         if window.key_is_held() {
             window.prevent_default();
         }
@@ -149,7 +154,8 @@ impl StopScroll {
         }
     }
 
-    fn scroll_to(&self, place: Bounds<Pixels>, axis: Axis, window: &mut Window, cx: &mut App) {
+    /// Scrolls no further than it has to.
+    pub fn scroll_to(&self, place: Bounds<Pixels>, axis: Axis, window: &mut Window, cx: &mut App) {
         let view = self.handle.bounds();
         let by = distance_into(axis_part(view, axis), axis_part(place, axis));
         if by == px(0.) {
